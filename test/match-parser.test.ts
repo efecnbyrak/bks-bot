@@ -88,7 +88,7 @@ describe("parseWorkbook kaynak satır bilgisi", () => {
 // aynı tarih+saatte farklı salonlar ayrı contentKey alır (eskiden çakışıp iptal ediliyordu).
 describe("Okul — takım sütunu olmayan dosya", async () => {
     const ExcelJS = (await import("exceljs")).default;
-    const { parseWorkbook, buildVenueMatchName, isDateLikeMatchName } = await import("../src/lib/match-parser");
+    const { parseWorkbook, buildVenueMatchName, isDateLikeMatchName, parseTurkishTextDate } = await import("../src/lib/match-parser");
     const { computeContentKey } = await import("../src/db-writer");
 
     function okulWorkbook() {
@@ -123,5 +123,37 @@ describe("Okul — takım sütunu olmayan dosya", async () => {
         assert.equal(isDateLikeMatchName("FENERBAHÇE - ANADOLU EFES"), false);
         assert.equal(buildVenueMatchName("  X  SALONU ", "GRUP"), "X SALONU");
         assert.equal(buildVenueMatchName("", "GE"), "");
+    });
+
+    // 2026-11-30: yazıyla girilmiş tarih önceki satırın tarihini almamalı (30 Ara → 29 Ara hatası).
+    test("yazıyla girilmiş tarih kendi gününü alır, önceki satırdan miras almaz", () => {
+        const wb = new ExcelJS.Workbook();
+        const ws = wb.addWorksheet("Sayfa1");
+        ws.addRow([0, "SAAT", "SALON", "ORGANİZASYON", "GRUP", "HAKEM"]);
+        ws.addRow(["29.12.2026", "10:00", "BAĞCILAR GSİM", "BAĞCILAR GSİM", "GRUP", ""]);
+        ws.addRow(["29 Aralık 2026 Pazartesi", "10:00", "TEB ATAŞEHİR", "ATAŞEHİR GSİM", "GE", ""]);
+        ws.addRow(["30 Aralık 2026 Pazartesi", "10:00", "TEB ATAŞEHİR", "ATAŞEHİR GSİM", "GE", ""]);
+        ws.addRow(["7 aralık 2026", "11:00", "MİMAR SİNAN", "X", "GE", ""]);
+        const ms = parseWorkbook(wb, "OKUL İL VE İLÇE (2026-2027)");
+        assert.deepEqual(ms.map(m => m.tarih), ["29.12.2026", "29.12.2026", "30.12.2026", "07.12.2026"]);
+        assert.notEqual(computeContentKey(ms[1]), computeContentKey(ms[2]));
+    });
+
+    test("ilk satır yazıyla tarihliyse tarih boş kalmaz", () => {
+        const ms = parseWorkbook(okulWorkbook(), "OKUL İL VE İLÇE (2026-2027)");
+        assert.equal(ms[0].tarih, "30.11.2026");
+        assert.equal(ms[1].tarih, "30.11.2026");
+    });
+
+    test("parseTurkishTextDate", () => {
+        assert.equal(parseTurkishTextDate("30 Aralık 2026 Pazartesi"), "30.12.2026");
+        assert.equal(parseTurkishTextDate(" 7 KASIM 2026"), "07.11.2026");
+        assert.equal(parseTurkishTextDate("1 Şubat 2027 Pazartesi"), "01.02.2027");
+        assert.equal(parseTurkishTextDate("Maç 7 Aralık 2026'da ertelendi"), "");
+        assert.equal(parseTurkishTextDate("7 Aralık"), "");
+        assert.equal(parseTurkishTextDate("32 Aralık 2026"), "");
+        assert.equal(parseTurkishTextDate("7 Foo 2026"), "");
+        assert.equal(parseTurkishTextDate("12345"), "");
+        assert.equal(parseTurkishTextDate(""), "");
     });
 });

@@ -228,6 +228,24 @@ export function isDateLikeMatchName(text: string): boolean {
     return /^(mon|tue|wed|thu|fri|sat|sun)\s+[a-z]{3}\s+\d{1,2}\s+\d{4}/i.test(t);
 }
 
+// Yazıyla girilmiş Türkçe tarihi ("7 Aralık 2026 Pazartesi") "07.12.2026" yapar; değilse "".
+// Neden var (2026-11-30): Okul E-Tablosunun tarih başlığı "0" olduğundan TARİH sütunu tanınmıyor,
+// tarih satırda "GG.AA.YYYY" diye aranıyordu. Yazıyla girilmiş günler bulunamayınca bir önceki
+// satırın tarihi kullanılıyordu → 7 Ara 4 Ara'ya, 21 Ara 18 Ara'ya, 30 Ara 29 Ara'ya düşüyordu.
+// Hücre BAŞINDA gün + ay adı + 4 haneli yıl şart (serbest not metinleri yakalanmasın).
+const TR_MONTH_NUM: Record<string, number> = {
+    ocak: 1, şubat: 2, subat: 2, mart: 3, nisan: 4, mayıs: 5, mayis: 5, haziran: 6, temmuz: 7,
+    ağustos: 8, agustos: 8, eylül: 9, eylul: 9, ekim: 10, kasım: 11, kasim: 11, aralık: 12, aralik: 12,
+};
+export function parseTurkishTextDate(text: string): string {
+    const m = (text ?? "").trim().toLocaleLowerCase("tr-TR").match(/^(\d{1,2})\s+([a-zçğıöşü]+)\s+(\d{4})(?![\d])/);
+    if (!m) return "";
+    const month = TR_MONTH_NUM[m[2]];
+    const day = parseInt(m[1], 10);
+    if (!month || day < 1 || day > 31) return "";
+    return `${String(day).padStart(2, "0")}.${String(month).padStart(2, "0")}.${m[3]}`;
+}
+
 // Takım sütunu olmayan satırın maç adı: "<SALON> - <GRUP>". "GRUP" yer tutucusu
 // (Okul E-Tablosunda grubu girilmemiş satır) eklenmez. Salon yoksa "" → satır atlanır.
 // Saf fonksiyon — tek seferlik geçiş betiği (scripts/fix-okul-macadi.ts) DB'deki
@@ -429,6 +447,13 @@ export function parseWorkbook(workbook: ExcelJS.Workbook, fileName: string): Mat
                 const possibleDate = row.find(c => c && /\d{1,2}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{4}/.test(c));
                 if (possibleDate) {
                     lastTarih = possibleDate.trim();
+                } else {
+                    // Yazıyla girilmiş tarih (bkz. parseTurkishTextDate) — yoksa önceki satırın
+                    // tarihi yanlışlıkla bu satıra geçiyordu.
+                    for (const c of row) {
+                        const textDate = parseTurkishTextDate(c || "");
+                        if (textDate) { lastTarih = textDate; break; }
+                    }
                 }
             }
 
