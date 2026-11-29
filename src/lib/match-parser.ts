@@ -217,6 +217,28 @@ function cleanDatePrefix(text: string): string {
     return text.replace(/^\s*(?:\d{1,2}[./-]\d{1,2}[./-]\d{4}\s*(?:-\s*)?|-\s*)/, "").trim();
 }
 
+// Maç adı yerine yanlışlıkla tarih metni gelmiş mi? ("30.11.2026", "30 Kasım 2026 Pazartesi",
+// JS Date metni "Mon Nov 30 2026 ...") — takım sütunu olmayan dosyalarda görülüyor.
+const TR_MONTH_RE = /\b(ocak|şubat|subat|mart|nisan|mayıs|mayis|haziran|temmuz|ağustos|agustos|eylül|eylul|ekim|kasım|kasim|aralık|aralik)\s+\d{4}\b/i;
+export function isDateLikeMatchName(text: string): boolean {
+    const t = (text ?? "").trim();
+    if (!t) return false;
+    if (/^\d{1,2}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{4}/.test(t)) return true;
+    if (/^\d{1,2}\s/.test(t) && TR_MONTH_RE.test(t)) return true;
+    return /^(mon|tue|wed|thu|fri|sat|sun)\s+[a-z]{3}\s+\d{1,2}\s+\d{4}/i.test(t);
+}
+
+// Takım sütunu olmayan satırın maç adı: "<SALON> - <GRUP>". "GRUP" yer tutucusu
+// (Okul E-Tablosunda grubu girilmemiş satır) eklenmez. Salon yoksa "" → satır atlanır.
+// Saf fonksiyon — tek seferlik geçiş betiği (scripts/fix-okul-macadi.ts) DB'deki
+// salon/grup alanlarından AYNI adı üretmek için bunu kullanır.
+export function buildVenueMatchName(salon: string | null | undefined, grup: string | null | undefined): string {
+    const s = cleanDatePrefix((salon ?? "").replace(/\s+/g, " ").trim());
+    if (s.length <= 2) return "";
+    const g = (grup ?? "").replace(/\s+/g, " ").trim();
+    return g && g.toLocaleUpperCase("tr-TR") !== "GRUP" ? `${s} - ${g}` : s;
+}
+
 function parseFileMetadata(fileName: string): { hafta?: number; ligTuru: string } {
     const fn = fileName.toUpperCase();
     const haftaMatch = fileName.match(/(\d+)\.?\s*(?:hafta|HAFTA)/i);
@@ -460,6 +482,25 @@ export function parseWorkbook(workbook: ExcelJS.Workbook, fileName: string): Mat
             }
 
             macAdi = cleanDatePrefix(macAdi);
+
+            // Takım/maç adı sütunu OLMAYAN dosyalar (OKUL İL VE İLÇE E-Tablosu: TARİH ·
+            // SAAT · SALON · ORGANİZASYON · GRUP · HAKEM · MASA) eşlenmemiş ilk sütundan
+            // tarihi "maç adı" sanıyordu → ad boş ("" — cleanDatePrefix tarihi siler) ya da
+            // "30 Kasım 2026 Pazartesi" kalıyordu. contentKey = ad|tarih|saat olduğu için
+            // farklı salonlarda aynı saatte oynanan maçlar AYNI anahtara düşüyor, konsolidasyon
+            // biri hariç hepsini iptal ediyordu (2026-11-29: 56 kişili Okul maçı kayıp).
+            // Artık ad salon (+ grup) ile kurulur; gerçek adı olan satırlara dokunulmaz.
+            if (!macAdi || isDateLikeMatchName(macAdi)) {
+                const venueName = buildVenueMatchName(
+                    rowSalon || lastSalon,
+                    grupCols.length ? (row[grupCols[0]] || "") : "",
+                );
+                if (!venueName) {
+                    skippedUnparsable += 1;
+                    continue;
+                }
+                macAdi = venueName;
+            }
 
             let tarih = rowTarih || "";
             if (tarih && /\d/.test(tarih)) lastTarih = tarih;

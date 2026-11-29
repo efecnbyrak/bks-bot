@@ -4,6 +4,7 @@ import { runTbfMilliSync } from "./tbf-milli-sync";
 import { reconcileAndNotify, flushDueNotifications } from "./notification-outbox";
 import { isFirstEverSync, didWriteParsedMatchesThisRun, CancelledMatchInfo, ShiftedAssignmentInfo } from "./db-writer";
 import { consolidateActiveContentKeyDuplicates } from "./lib/contentkey-consolidator";
+import { isRetentionWindow, purgeOldBotRows } from "./lib/retention";
 import { NewAssignmentInfo } from "./user-matcher";
 import { logger } from "./logger";
 import { db } from "./db";
@@ -78,6 +79,15 @@ async function main() {
             } catch (consErr: any) {
                 // Konsolidasyon hatası sync'i başarısız saymaz — bir sonraki turda tekrar denenir.
                 logger.error("contentKey konsolidasyonu hatası (sync yine de tamamlandı)", { error: consErr?.message });
+            }
+        }
+
+        // Günde bir kez eski log/kuyruk satırlarını sil (src/lib/retention.ts).
+        if (isRetentionWindow()) {
+            try {
+                await purgeOldBotRows();
+            } catch (purgeErr: any) {
+                logger.error("Eski satır temizliği hatası (sync yine de tamamlandı)", { error: purgeErr?.message });
             }
         }
     } catch (err: any) {

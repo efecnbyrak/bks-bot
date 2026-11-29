@@ -83,3 +83,45 @@ describe("parseWorkbook kaynak satır bilgisi", () => {
         assert.equal(matches[1].kaynak_satir, 4);
     });
 });
+
+// 2026-11-29: Okul E-Tablosunda takım sütunu yok → maç adı salon (+ grup) olur;
+// aynı tarih+saatte farklı salonlar ayrı contentKey alır (eskiden çakışıp iptal ediliyordu).
+describe("Okul — takım sütunu olmayan dosya", async () => {
+    const ExcelJS = (await import("exceljs")).default;
+    const { parseWorkbook, buildVenueMatchName, isDateLikeMatchName } = await import("../src/lib/match-parser");
+    const { computeContentKey } = await import("../src/db-writer");
+
+    function okulWorkbook() {
+        const wb = new ExcelJS.Workbook();
+        const ws = wb.addWorksheet("Sayfa1");
+        ws.addRow([0, "SAAT", "SALON", "ORGANİZASYON", "GRUP", "HAKEM", "HAKEM", "MASA GÖREVLİSİ", "MASA GÖREVLİSİ"]);
+        ws.addRow(["30 Kasım 2026 Pazartesi", "10:00", "MALTEPE GSİM", "MALTEPE GSİM", "GE", "ALİ VELİ", "CAN KAYA", "AYŞE NUR", "EDA SU"]);
+        ws.addRow(["30.11.2026", "10:00", "ARNAVUTKÖY GSİM", "ARNAVUTKÖY GSİM", "GRUP", "MEHMET ÖZ", "DENİZ AK", "SELİN AY", "BORA UZ"]);
+        return wb;
+    }
+
+    test("maç adı tarih değil salon (+ grup) olur", () => {
+        const ms = parseWorkbook(okulWorkbook(), "OKUL İL VE İLÇE (2026-2027)");
+        assert.equal(ms.length, 2);
+        assert.equal(ms[0].mac_adi, "MALTEPE GSİM - GE");
+        assert.equal(ms[1].mac_adi, "ARNAVUTKÖY GSİM");
+        assert.equal(ms[0].ligTuru, "OKUL İL VE İLÇE");
+    });
+
+    test("aynı tarih+saat, farklı salon → farklı contentKey", () => {
+        const ms = parseWorkbook(okulWorkbook(), "OKUL İL VE İLÇE (2026-2027)");
+        // İkinci satırın tarihi metin değil sayısal; ikisini aynı tarihe eşitleyip yalnız salon farkını sına.
+        const a = { ...ms[0], tarih: "30.11.2026" };
+        const b = { ...ms[1], tarih: "30.11.2026" };
+        assert.notEqual(computeContentKey(a), computeContentKey(b));
+    });
+
+    test("yardımcılar", () => {
+        assert.equal(isDateLikeMatchName("23 Kasım 2026 Pazartesi"), true);
+        assert.equal(isDateLikeMatchName("30.11.2026"), true);
+        assert.equal(isDateLikeMatchName("Mon Nov 30 2026 03:00:00 GMT+0300"), true);
+        assert.equal(isDateLikeMatchName("FENERBAHÇE - ANADOLU EFES"), false);
+        assert.equal(buildVenueMatchName("  X  SALONU ", "GRUP"), "X SALONU");
+        assert.equal(buildVenueMatchName("", "GE"), "");
+    });
+});
