@@ -961,43 +961,25 @@ export async function cancelRowsMissingFromFile(driveFileDbId: number, matches: 
     return decision.ids.length;
 }
 
-export async function createCancellationAnnouncements(
+// İptal edilen maçlar için SADECE yöneticinin göreceği iz kaydı (web Loglar → audit_logs).
+// Kişiye "Maç Atamanız İptal Edildi" push'u ve "Maç İadesi" duyurusu GÖNDERİLMEZ
+// (kullanıcı kararı 2026-11-30: kafa karışıklığı yaratıyordu). Geri getirilmez.
+export async function logCancelledMatches(
     cancelledMatches: CancelledMatchInfo[]
 ): Promise<void> {
     for (const match of cancelledMatches) {
         if (match.affectedUserIds.length === 0) continue;
-
-        const target = `SPECIFIC:${match.affectedUserIds.join(",")}`;
-        const subject = `Maç İadesi: ${match.macAdi}`;
-        const content = `<p>${match.tarih} tarihindeki <strong>${match.macAdi}</strong> maçı iptal edildi / iade edildi.</p><p>Bu bildirim BKS sistemi tarafından otomatik olarak oluşturulmuştur.</p>`;
-
-        await db.announcement.create({
-            data: {
-                subject,
-                content,
-                target,
-                senderId: null,
-                sentCount: match.affectedUserIds.length,
-            },
-        });
-
-        // Admin Duyurular ekranı bu otomatik duyuruları göstermiyor; yöneticinin
-        // görebileceği iz kaydı web'deki Loglar sayfasına (audit_logs) düşer.
-        // Log yazılamazsa duyuru zaten gitti, senkronu düşürmüyoruz.
+        // Log yazılamazsa senkronu düşürmüyoruz.
         try {
             await db.auditLog.create({
                 data: {
                     userId: null,
                     action: "MATCH_CANCELLATION_NOTICE",
-                    details: `${match.tarih} ${match.macAdi} — ${match.affectedUserIds.length} kişiye iade/iptal bildirimi (kullanıcılar: ${match.affectedUserIds.join(",")})`,
+                    details: `${match.tarih} ${match.macAdi} — ${match.affectedUserIds.length} kişinin görevi kaldırıldı, bildirim gönderilmedi (kullanıcılar: ${match.affectedUserIds.join(",")})`,
                 },
             });
         } catch (err: any) {
-            logger.warn("İptal bildirimi log kaydı yazılamadı", { macAdi: match.macAdi, error: err?.message });
+            logger.warn("İptal log kaydı yazılamadı", { macAdi: match.macAdi, error: err?.message });
         }
-    }
-
-    if (cancelledMatches.length > 0) {
-        logger.info("İptal duyuruları oluşturuldu", { count: cancelledMatches.length });
     }
 }

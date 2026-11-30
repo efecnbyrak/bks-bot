@@ -4,7 +4,7 @@ import { MatchData } from "./lib/match-parser";
 import { diffMatch } from "./lib/squad-change";
 import { isMatchStarted } from "./lib/match-time";
 import {
-    CancelledMatchInfo, MATCH_DATA_SELECT, ShiftedAssignmentInfo, createCancellationAnnouncements, parsedRowToMatchData,
+    CancelledMatchInfo, MATCH_DATA_SELECT, ShiftedAssignmentInfo, logCancelledMatches, parsedRowToMatchData,
 } from "./db-writer";
 import { NewAssignmentInfo } from "./user-matcher";
 import { sendMatchPush } from "./lib/push-sender";
@@ -260,9 +260,11 @@ export async function flushDueNotifications(now: Date = new Date()): Promise<voi
     });
 }
 
-// Bildirimleri gönderir. İptallerde aynı maçtan çıkan kişiler tek push + tek
-// "Maç İadesi" duyurusunda toplanır (metin herkes için aynı). Duyuru da iptal
-// TEYİT EDİLDİKTEN sonra yazılır — sahte iptal duyurusu kalmaz.
+// Bildirimleri gönderir. CANCELLED (tek başına "Maç Atamanız İptal Edildi") kişiye
+// GÖNDERİLMEZ — ne push ne "Maç İadesi" duyurusu (kullanıcı kararı 2026-11-30). Sadece
+// Loglar'a iz düşer. Kuyruk/planlama bilinçli olarak aynı kalır: outbox satırı SENT olur ki
+// user-matcher geri yazılan kişiye yeniden "Atandınız" göndersin, ve iptal aynı kişinin
+// yeni atamasıyla eşleşince "Güncellendi"/"Değişiklik Var" üretmeye devam etsin.
 // Dönüş: FCM geçici hatasıyla HİÇBİR cihazına ulaşılamayan bildirimler (çağıran yeniden dener).
 // Her kişinin sonucu push-sender'da push_deliveries'e yazılır (teslim kaydı, 2026-11-16).
 // Maç bildirimi e-postayla GÖNDERİLMEZ (kullanıcı kararı 2026-11-16). attemptOf: yeniden
@@ -272,41 +274,27 @@ export async function deliverNotifications(
     attemptOf: (n: PlannedNotification) => number = () => 1
 ): Promise<PlannedNotification[]> {
     const failed: PlannedNotification[] = [];
-    const cancelGroups = new Map<string, { n: PlannedNotification; userIds: number[]; members: PlannedNotification[] }>();
+    const cancelGroups = new Map<string, { n: PlannedNotification; userIds: number[] }>();
     for (const n of notifications) {
         if (n.kind !== "CANCELLED") continue;
         const key = n.contentKey ?? `${n.match.mac_adi}|${n.match.tarih}`;
-        const g = cancelGroups.get(key) ?? { n, userIds: [], members: [] };
+        const g = cancelGroups.get(key) ?? { n, userIds: [] };
         g.userIds.push(n.userId);
-        g.members.push(n);
         cancelGroups.set(key, g);
     }
 
     if (cancelGroups.size > 0) {
         try {
-            await createCancellationAnnouncements(
+            await logCancelledMatches(
                 [...cancelGroups.values()].map(g => ({
                     matchId: 0, matchKey: "", contentKey: g.n.contentKey,
                     macAdi: g.n.match.mac_adi, tarih: g.n.match.tarih, affectedUserIds: g.userIds,
                 }))
             );
         } catch (err: any) {
-            // Duyuru yazılamasa da push gitsin.
-            logger.error("İptal duyurusu yazılamadı", { error: err?.message });
+            logger.error("İptal log kaydı yazılamadı", { error: err?.message });
         }
-        for (const g of cancelGroups.values()) {
-            try {
-                const res = await sendMatchPush(g.userIds, "CANCELLED", notificationText(g.n), undefined, {
-                    refKey: g.n.contentKey,
-                    attempt: attemptOf(g.n),
-                });
-                const bad = new Set(res.transientFailedUserIds);
-                failed.push(...g.members.filter(m => bad.has(m.userId)));
-            } catch (err: any) {
-                logger.error("İptal bildirimi gönderilemedi", { macAdi: g.n.match.mac_adi, error: err?.message });
-                failed.push(...g.members);
-            }
-        }
+        logger.info("İptal bildirimi gönderilmedi (kapalı)", { mac: cancelGroups.size });
     }
 
     for (const n of notifications) {

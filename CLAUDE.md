@@ -105,9 +105,11 @@ Federasyon kadroyu **kademeli** doldurur; `matchKey` personel içerdiği için h
   Başlamış maçta `decideAssignmentOutcomes` → `EXPIRED_WINDOW` (atama silinmez), `filterFutureEvents` plandan süzer.
 - **Teyit kuyruğu:** Atama anında; İptal / Güncellendi / Değişiklik `match_notification_outbox`'a yazılıp `NOTIFY_CONFIRM_DELAY_MIN` (10) dk
   bekler, `notification-outbox.ts` → `flushDueNotifications` (her tur sonu) DB'den teyit edip gönderir/düşürür (`resolvePending`, saf).
-  "Maç İadesi" duyurusu da teyitten sonra. Bekleyen iptal aynı kişinin yeni atamasıyla `planWithPending`'de eşleşir (aynı maç → sessiz, aynı gün → Değişiklik).
+  **"Maç Atamanız İptal Edildi" push'u ve "Maç İadesi" duyurusu GÖNDERİLMEZ** (kullanıcı kararı 2026-11-30, kafa karıştırıyordu; geri getirilmez):
+  CANCELLED planlanır/kuyruğa girer/SENT işaretlenir (geri yazılana yeniden "Atandınız" + eşleşme için) ama `deliverNotifications` sadece
+  `logCancelledMatches` ile Loglar'a (`MATCH_CANCELLATION_NOTICE`) iz yazar. Bekleyen iptal aynı kişinin yeni atamasıyla `planWithPending`'de eşleşir (aynı maç → sessiz, aynı gün → Değişiklik).
 - **Kural seti** (`change-notifier.ts`, saf): kişi başına her maç ayrı; aynı takımlar + lig türü yeni tarih/saat → Güncellendi; aynı gün başka maç →
-  Değişiklik; farklı gün → İptal + Atama. Güncellendi satırları `squad-change.ts` → `diffMatch` ("A yerine B", hakem koltuk, tarih/saat/salon;
+  Değişiklik; farklı gün → (sessiz iptal) + Atama. Güncellendi satırları `squad-change.ts` → `diffMatch` ("A yerine B", hakem koltuk, tarih/saat/salon;
   ilk dolum ve yerine kimse yazılmadan çıkarma bildirim üretmez; maçta kalan herkese).
 - **Metin** `notification-text.ts` (başlıkta takım yok, gövdede tüm bilgi + görevliler; masa koltuk adları web `official-roles.ts` → `seatLabels`
   ile SYNC). Koltuk adı sadece grup TAM doluyken (`isGroupFull`), eksikse genel ad.
