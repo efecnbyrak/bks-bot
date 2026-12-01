@@ -1,6 +1,7 @@
 import { findAllSpreadsheets } from "./lib/google-drive";
 import { parseWorkbook } from "./lib/match-parser";
 import { detectChanges } from "./change-detector";
+import { isArchiveOfActiveSeason } from "./lib/archive-filter";
 import {
     upsertDriveFile,
     upsertParsedMatches,
@@ -118,8 +119,15 @@ export async function runSync(folderKey: string): Promise<RunSyncResult> {
             return runResult;
         }
 
+        // Aktif sezonun ARŞİV kopyaları değişiklik tespitine HİÇ girmez (2026-12-01): işlenmedikleri için
+        // DB kaydı yok, change-detector her turda "yeni dosya" sayıp filesChanged'ı şişiriyor ve
+        // gereksiz ExcelJS yüklemesi/log üretiyordu. Maç/atama yazımı zaten bu dosyalardan yapılmıyordu.
+        const activeSeasonKey = await resolveCurrentSeasonKey();
+        const folderSeasonKey = getSeasonKeyForFolder(folderKey);
+        const candidates = files.filter(f => !isArchiveOfActiveSeason(f.name, folderSeasonKey, activeSeasonKey));
+
         // 2. Değişen dosyaları tespit et
-        const { toProcess } = await detectChanges(files, forceAll);
+        const { toProcess } = await detectChanges(candidates, forceAll);
         filesChanged = toProcess.length;
 
         if (toProcess.length === 0) {
@@ -138,14 +146,10 @@ export async function runSync(folderKey: string): Promise<RunSyncResult> {
         // elle başlatılan `SYNC_MODE=archive-full` turunda çekilince aynı maçlar ikinci
         // kez yazılıyor ve o kopyanın sütun düzeni farklı olduğu için ayrıştırılamayan
         // çöp satırlar üretiyordu. Geçmiş sezonların arşivleri etkilenmez.
-        const activeSeasonKey = await resolveCurrentSeasonKey();
-        const folderSeasonKey = getSeasonKeyForFolder(folderKey);
-        const isArchiveOfActiveSeason = (fileName: string) =>
-            /AR[ŞS]İ?V/i.test(fileName) && folderSeasonKey === activeSeasonKey;
 
         for (const file of toProcess) {
             try {
-                if (isArchiveOfActiveSeason(file.name)) {
+                if (isArchiveOfActiveSeason(file.name, folderSeasonKey, activeSeasonKey)) {
                     logger.info("Aktif sezonun ARŞİV kopyası atlandı (canlı dosya güncel klasörde)", {
                         fileName: file.name, seasonKey: folderSeasonKey,
                     });
