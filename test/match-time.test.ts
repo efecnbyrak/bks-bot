@@ -99,3 +99,20 @@ describe("planNotifications — sadece gelecek maçlar", () => {
         assert.deepEqual(kinds(r), ["ASSIGNED", "CANCELLED"]);
     });
 });
+
+// 2026-11-19: "21 :oo" okunamadığı için oynanmış maç gün sonuna kadar "başlamamış" sayıldı,
+// federasyon satırı silince iptal edildi. Elle yazım hataları da gerçek saat olarak okunmalı.
+describe("matchStartUtc — elle yazılmış hatalı saat", () => {
+    for (const saat of ["21 :oo", "21:oo", "21 : 00", "21.oo", "21 :00"]) {
+        test(`"${saat}" → 21:00 TRT`, () => {
+            assert.equal(matchStartUtc("19.11.2026", saat)?.toISOString(), trt("2026-11-19T21:00:00").toISOString());
+        });
+    }
+    test("21:00 başlamış, 23:37'de satır kalkınca maç başlamış sayılır", () => {
+        assert.equal(isMatchStarted("19.11.2026", "21 :oo", trt("2026-11-19T23:37:00")), true);
+    });
+    test("normal saat ve aralık değişmez", () => {
+        assert.equal(matchStartUtc("19.11.2026", "19:10")?.toISOString(), trt("2026-11-19T19:10:00").toISOString());
+        assert.equal(matchStartUtc("19.11.2026", "12:00-18:00")?.toISOString(), trt("2026-11-19T12:00:00").toISOString());
+    });
+});

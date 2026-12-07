@@ -253,6 +253,8 @@ model UserMatchAssignment {
   // BOT BU ALANA ASLA YAZMAZ — upsert'in update payload'ında yok. Duplicate
   // birleştirmede (dedupe) kaybolmaması için taşınır, bkz. db-writer/contentkey-consolidator.
   paidAt            DateTime?
+  // Web yazar (lib/payments/extra-paid.ts), bot ASLA yazmaz — web şemasının birebir kopyası.
+  ekOdemePaidAt     DateTime?
 
   @@unique([userId, matchId])
   @@index([userId])
