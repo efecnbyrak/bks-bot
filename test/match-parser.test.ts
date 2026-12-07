@@ -139,6 +139,18 @@ describe("Okul — takım sütunu olmayan dosya", async () => {
         assert.notEqual(computeContentKey(ms[1]), computeContentKey(ms[2]));
     });
 
+    // 2026-12-07: başlık tüm sütunlara yayılınca (eşlenmemiş sütun yok) maç adı boş kalıyordu
+    // ve salon yedeğine gelmeden satır atlanıyordu → dosyadan 0 maç.
+    test("tüm sütunlar rol başlığıyla doluysa da maç salondan kurulur", () => {
+        const wb = new ExcelJS.Workbook();
+        const ws = wb.addWorksheet("Sayfa1");
+        ws.addRow(["TARİH", "SAAT", "SALON", "ORGANİZASYON", "GRUP", "HAKEM", "HAKEM", "MASA GÖREVLİSİ", "MASA GÖREVLİSİ", "MASA GÖREVLİSİ"]);
+        ws.addRow(["08.12.2026", "10:00", "NURİ CINGILLIOĞLU LİSESİ", "ATAŞEHİR GSİM", "YE", "ALİ VELİ", "CAN KAYA", "AYŞE NUR", "", ""]);
+        const ms = parseWorkbook(wb, "OKUL İL VE İLÇE (2026-2027)");
+        assert.equal(ms.length, 1);
+        assert.equal(ms[0].mac_adi, "NURİ CINGILLIOĞLU LİSESİ - YE");
+    });
+
     test("ilk satır yazıyla tarihliyse tarih boş kalmaz", () => {
         const ms = parseWorkbook(okulWorkbook(), "OKUL İL VE İLÇE (2026-2027)");
         assert.equal(ms[0].tarih, "30.11.2026");
