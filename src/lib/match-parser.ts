@@ -501,7 +501,10 @@ export function parseWorkbook(workbook: ExcelJS.Workbook, fileName: string): Mat
             // "ÖZEL LİG VE ÜNİVERSİTE (2026 - 2027) — GÜNCEL" gibi ÇÖP kayıtlar üretiyordu
             // (2026-10-01'de arşiv dosyasından gelen 61 kayıt böyleydi) ve bu çöp
             // Ödemeler sayfasına kategori olarak da sızıyordu. Artık satır atlanıyor.
-            if (!macAdi) {
+            // Okul dosyası burada atlanmaz: maç adını aşağıda salon (+ grup) kurar. 2026-12-07'de
+            // "MASA GÖREVLİSİ" başlığı 43 sütuna yayılınca eşlenmemiş sütun kalmadı, ad boş geldi
+            // ve bu kontrol Okul'un 365 satırının hepsini attı (0 maç → güncellemeler durdu).
+            if (!macAdi && fileMeta.ligTuru !== "OKUL İL VE İLÇE") {
                 skippedUnparsable += 1;
                 continue;
             }
