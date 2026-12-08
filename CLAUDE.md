@@ -131,7 +131,7 @@ Federasyon kadroyu **kademeli** doldurur; `matchKey` personel içerdiği için h
 
 ## 8. Senkron ve Güvenli Çalıştırma
 
-- cron-job.org `repository_dispatch` (gözlenen: günde ~480 koşu ≈ 3 dk'da bir, 2026-12 GitHub listesi); koşu `timeout-minutes: 10` — aşılırsa süreç öldürülür (`cancelled`), bkz. § 7 emniyet ağı; runner ABD'de, DB Frankfurt'ta (sorgu başı yüzlerce ms) → **satır başına sıralı sorgu yazılmaz**: toplu sorgu (`groupBy`/`updateMany`) ya da 5'erli paralel (havuz limiti; `ASSIGN_BATCH`, `deliverNotifications` → `SEND_BATCH`). İptal tespitinin kadro taşıma döngüsü hâlâ sıralı (bilinçli, aynı kişinin iki taşıması çakışmasın); `MIN_SYNC_INTERVAL_SEC = 50` çift işi önler; `sync-current.yml`
+- cron-job.org `repository_dispatch` (gözlenen: günde ~480 koşu ≈ 3 dk'da bir, 2026-12 GitHub listesi); koşu `timeout-minutes: 10` — aşılırsa süreç öldürülür (`cancelled`), bkz. § 7 emniyet ağı; runner ABD'de, DB Frankfurt'ta (sorgu başı yüzlerce ms) → **satır başına sıralı sorgu yazılmaz**: toplu sorgu (`groupBy`/`updateMany`) ya da 5'erli paralel (havuz limiti; `ASSIGN_BATCH`, `deliverNotifications` → `SEND_BATCH`). İptal tespitinin kadro taşıma döngüsü kişi bazında 5'erli paralel (`SHIFT_BATCH`), aynı kişinin taşımaları kendi içinde sıralı — çakışmasın diye bu ayrım gevşetilmez; `MIN_SYNC_INTERVAL_SEC = 50` çift işi önler; `sync-current.yml`
   `concurrency: { group: sync-current, cancel-in-progress: false }`. Alt sınır runner açılışı (~40 sn – 3 dk).
 - **`NOTIFY_DRY_RUN=1` / workflow `dry_run`:** FAZ 2 kararları + `buildUserAssignments` yazması + push uygulanmaz, loglanır;
   **`ParsedMatch` upsert'i gerçekten çalışır.** `sync-archives-once.yml` `archive-full` modunda önce mutlaka `dry_run: true` ile sayı görülür.
