@@ -146,3 +146,90 @@ describe("Atama emniyet ağı", () => {
         assert.ok(SAFETY_NET_DELAY_MIN > Number(m![1]));
     });
 });
+
+// Review 2026-12-08 bulgu 1+2: emniyet satırlarının yaşam döngüsü. DB ve FCM taklit edilir
+// (Prisma delegate'leri Proxy — mock.method çalışmaz, elle atayıp geri yükleriz).
+describe("Atama emniyet ağı — yaşam döngüsü (DB taklitli)", () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const outbox = require("../src/notification-outbox") as typeof import("../src/notification-outbox");
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const pushSender = require("../src/lib/push-sender") as Record<string, unknown>;
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { db } = require("../src/db") as { db: any };
+
+    function stub(t: import("node:test").TestContext, obj: any, key: string, impl: unknown) {
+        const original = obj[key];
+        obj[key] = impl;
+        t.after(() => { obj[key] = original; });
+    }
+
+    const assignment = (userId: number, contentKey: string): NewAssignmentInfo => ({
+        userId, matchId: userId * 10, macAdi: "A - B", tarih: "07.09.2099", saat: "16:00", contentKey, matchData: md(),
+    });
+
+    // Her test temiz başlar: önceki testten kalan listeyi boşalt.
+    async function setup(t: import("node:test").TestContext) {
+        const dropped: number[][] = [];
+        let nextId = 1;
+        stub(t, db.matchNotificationOutbox, "createManyAndReturn", async (args: any) =>
+            args.data.map((d: any) => ({ id: nextId++, userId: d.userId, contentKey: d.contentKey })));
+        stub(t, db.matchNotificationOutbox, "updateMany", async (args: any) => {
+            dropped.push([...args.where.id.in]);
+            return { count: args.where.id.in.length };
+        });
+        await outbox.disarmAssignmentSafetyNet();
+        dropped.length = 0;
+        return dropped;
+    }
+
+    test("normal tur: arm → disarm hepsini düşürür", async (t) => {
+        const dropped = await setup(t);
+        const ids = await outbox.armAssignmentSafetyNet([assignment(1, "k1"), assignment(2, "k2")]);
+        assert.deepEqual(ids, [1, 2]);
+        await outbox.disarmAssignmentSafetyNet();
+        assert.deepEqual(dropped, [[1, 2]]);
+    });
+
+    test("başlamış maç için satır açılmaz", async (t) => {
+        await setup(t);
+        const ids = await outbox.armAssignmentSafetyNet([{ ...assignment(1, "k1"), tarih: "01.01.2020" }]);
+        assert.deepEqual(ids, []);
+    });
+
+    test("bulgu 1: yazım yarıda kaldı → release edilen satırlar tur sonunda DÜŞMEZ", async (t) => {
+        const dropped = await setup(t);
+        const first = await outbox.armAssignmentSafetyNet([assignment(1, "k1")]);
+        await outbox.armAssignmentSafetyNet([assignment(2, "k2")]); // başka dosya, normal
+        outbox.releaseAssignmentSafetyNet(first);
+        await outbox.disarmAssignmentSafetyNet();
+        assert.deepEqual(dropped, [[2]]);
+    });
+
+    test("bulgu 2: gönderilen Atama'nın satırı gönderimde düşer; geçici hatalı olan tur sonuna kalır", async (t) => {
+        const dropped = await setup(t);
+        stub(t, pushSender, "sendMatchPush", async (userIds: number[]) =>
+            ({ transientFailedUserIds: userIds[0] === 2 ? [2] : [] }));
+        await outbox.armAssignmentSafetyNet([assignment(1, "k1"), assignment(2, "k2")]);
+        const notes = [1, 2].map(u => ({ kind: "ASSIGNED", userId: u, contentKey: `k${u}`, match: md() }) as PlannedNotification);
+        const failed = await outbox.deliverNotifications(notes);
+        assert.deepEqual(failed.map(n => n.userId), [2]);
+        assert.deepEqual(dropped, [[1]]);
+        assert.deepEqual(outbox.getArmedSafetyRows().map(r => r.userId), [2]);
+        await outbox.disarmAssignmentSafetyNet();
+        assert.deepEqual(dropped, [[1], [2]]);
+    });
+
+    test("ilk kurulum (bootstrap) yolu da disarm eder", async (t) => {
+        const dropped = await setup(t);
+        await outbox.armAssignmentSafetyNet([assignment(1, "k1")]);
+        await outbox.reconcileAndNotify([assignment(1, "k1")], [], true, []);
+        assert.deepEqual(dropped, [[1]]);
+    });
+
+    test("olay yok yolu da disarm eder", async (t) => {
+        const dropped = await setup(t);
+        await outbox.armAssignmentSafetyNet([assignment(1, "k1")]);
+        await outbox.reconcileAndNotify([], [], false, []);
+        assert.deepEqual(dropped, [[1]]);
+    });
+});
