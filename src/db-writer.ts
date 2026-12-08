@@ -3,6 +3,7 @@ import { db } from "./db";
 import { MatchData, nameMatches } from "./lib/match-parser";
 import { DriveSpreadsheet } from "./lib/google-drive";
 import { logger } from "./logger";
+import { runPerKeyInBatches } from "./lib/per-key-batches";
 import { isMatchStarted } from "./lib/match-time";
 
 // İlk kurulum koruması: DB'de hiç parsedMatch yoksa bu, sistemin ilk çalışması demektir.
@@ -796,63 +797,52 @@ export async function detectAndMarkCancelledMatches(
     // yapılır (aynı hedef satıra iki taşıma → çift atama kontrolü çakışmasın); farklı kişilerin
     // kayıtları (userId+matchId tekil) birbirine değmez. 5 kişi aynı anda = DB havuz limiti.
     // Sonuç listesi kararların ORİJİNAL sırasıyla kurulur; taşıma mantığı değişmedi.
-    const results: (ShiftedAssignmentInfo | undefined)[] = new Array(shiftDecisions.length);
-    const idxByUser = new Map<number, number[]>();
-    shiftDecisions.forEach((d, i) => {
-        const list = idxByUser.get(d.userId) ?? [];
-        list.push(i);
-        idxByUser.set(d.userId, list);
-    });
-    const userGroups = [...idxByUser.values()];
     const SHIFT_BATCH = 5;
-    for (let g = 0; g < userGroups.length; g += SHIFT_BATCH) {
-        await Promise.all(userGroups.slice(g, g + SHIFT_BATCH).map(async indexes => {
-            for (const idx of indexes) {
-                const d = shiftDecisions[idx];
-                try {
-                    if (!DRY_RUN) {
-                        // Hedef satırda bu kullanıcının zaten bir ataması varsa (çift atama) —
-                        // eskisini sil, yenisini bırak. Yoksa eskiyi hedefe taşı.
-                        const dupe = await db.userMatchAssignment.findUnique({
-                            where: { userId_matchId: { userId: d.userId, matchId: d.toMatchId! } },
-                            select: { id: true, paidAt: true },
+    const results = await runPerKeyInBatches(shiftDecisions, d => d.userId, SHIFT_BATCH,
+        async (d): Promise<ShiftedAssignmentInfo | undefined> => {
+            try {
+                if (!DRY_RUN) {
+                    // Hedef satırda bu kullanıcının zaten bir ataması varsa (çift atama) —
+                    // eskisini sil, yenisini bırak. Yoksa eskiyi hedefe taşı.
+                    const dupe = await db.userMatchAssignment.findUnique({
+                        where: { userId_matchId: { userId: d.userId, matchId: d.toMatchId! } },
+                        select: { id: true, paidAt: true },
+                    });
+                    if (dupe) {
+                        // Eski satır silinirken kullanıcının "ödendi" işareti kaybolmasın
+                        // (2026-09-30) — hedef satırda işaret yoksa eskisinden taşınır.
+                        const stale = await db.userMatchAssignment.findUnique({
+                            where: { userId_matchId: { userId: d.userId, matchId: d.fromMatchId } },
+                            select: { paidAt: true },
                         });
-                        if (dupe) {
-                            // Eski satır silinirken kullanıcının "ödendi" işareti kaybolmasın
-                            // (2026-09-30) — hedef satırda işaret yoksa eskisinden taşınır.
-                            const stale = await db.userMatchAssignment.findUnique({
-                                where: { userId_matchId: { userId: d.userId, matchId: d.fromMatchId } },
-                                select: { paidAt: true },
-                            });
-                            if (!dupe.paidAt && stale?.paidAt) {
-                                await db.userMatchAssignment.update({
-                                    where: { userId_matchId: { userId: d.userId, matchId: d.toMatchId! } },
-                                    data: { paidAt: stale.paidAt },
-                                });
-                            }
-                            await db.userMatchAssignment.delete({
-                                where: { userId_matchId: { userId: d.userId, matchId: d.fromMatchId } },
-                            });
-                        } else {
+                        if (!dupe.paidAt && stale?.paidAt) {
                             await db.userMatchAssignment.update({
-                                where: { userId_matchId: { userId: d.userId, matchId: d.fromMatchId } },
-                                data: { matchId: d.toMatchId! },
+                                where: { userId_matchId: { userId: d.userId, matchId: d.toMatchId! } },
+                                data: { paidAt: stale.paidAt },
                             });
                         }
+                        await db.userMatchAssignment.delete({
+                            where: { userId_matchId: { userId: d.userId, matchId: d.fromMatchId } },
+                        });
+                    } else {
+                        await db.userMatchAssignment.update({
+                            where: { userId_matchId: { userId: d.userId, matchId: d.fromMatchId } },
+                            data: { matchId: d.toMatchId! },
+                        });
                     }
-                    results[idx] = {
-                        userId: d.userId, macAdi: d.macAdi, tarih: d.tarih, saat: d.saat, contentKey: d.contentKey,
-                        oldMatchData: activeRowDataById.get(d.fromMatchId) ?? null,
-                        newMatchData: activeRowDataById.get(d.toMatchId!) ?? null,
-                    };
-                } catch (err: any) {
-                    logger.error("Atama taşıma hatası (ROW_SHIFTED)", {
-                        userId: d.userId, fromMatchId: d.fromMatchId, toMatchId: d.toMatchId, error: err?.message,
-                    });
                 }
+                return {
+                    userId: d.userId, macAdi: d.macAdi, tarih: d.tarih, saat: d.saat, contentKey: d.contentKey,
+                    oldMatchData: activeRowDataById.get(d.fromMatchId) ?? null,
+                    newMatchData: activeRowDataById.get(d.toMatchId!) ?? null,
+                };
+            } catch (err: any) {
+                logger.error("Atama taşıma hatası (ROW_SHIFTED)", {
+                    userId: d.userId, fromMatchId: d.fromMatchId, toMatchId: d.toMatchId, error: err?.message,
+                });
+                return undefined;
             }
-        }));
-    }
+        });
     for (const r of results) if (r) shifted.push(r);
 
     // 2.5) Gerçek iptaller → CANCELLED kararı verilen UserMatchAssignment satırları
