@@ -1,6 +1,8 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { resolvePending, nextRetry, RETRY_DELAYS_MIN } from "../src/notification-outbox";
+import { resolvePending, nextRetry, RETRY_DELAYS_MIN, SAFETY_NET_DELAY_MIN } from "../src/notification-outbox";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { planWithPending, PlannedNotification } from "../src/change-notifier";
 import { MatchData } from "../src/lib/match-parser";
 import { NewAssignmentInfo } from "../src/user-matcher";
@@ -131,5 +133,16 @@ describe("Yeniden deneme (2026-11-15)", () => {
         if (r1.status === "PENDING") assert.equal(r1.dueAt.getTime() - now.getTime(), RETRY_DELAYS_MIN[0] * 60_000);
         assert.equal(nextRetry(RETRY_DELAYS_MIN.length, now).status, "PENDING");
         assert.equal(nextRetry(RETRY_DELAYS_MIN.length + 1, now).status, "FAILED");
+    });
+});
+
+// Emniyet ağı (2026-12-08): satırın vadesi koşu zaman aşımından uzun olmalı; yoksa canlı
+// (henüz bitmemiş) bir turun atamaları için ikinci bir "Atama" push'u gider.
+describe("Atama emniyet ağı", () => {
+    test("vade sync-current.yml timeout-minutes'tan uzun", () => {
+        const yml = readFileSync(join(__dirname, "..", ".github", "workflows", "sync-current.yml"), "utf8");
+        const m = yml.match(/timeout-minutes:\s*(\d+)/);
+        assert.ok(m, "timeout-minutes bulunamadı");
+        assert.ok(SAFETY_NET_DELAY_MIN > Number(m![1]));
     });
 });

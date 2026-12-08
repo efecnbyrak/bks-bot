@@ -100,6 +100,49 @@ export async function enqueueNotifications(notifications: PlannedNotification[],
     return data.length;
 }
 
+// --- Atama emniyet ağı (2026-12-08) ---
+//
+// Neden var: GitHub Actions koşusu 10 dk zaman aşımında ÖLDÜRÜLÜNCE (büyük dosya turu)
+// atamalar DB'ye yazılmış ama reconcileAndNotify'a hiç gelinmemiş oluyordu. Sonraki tur
+// bu atamaları "zaten var" saydığı için "Maç Atamanız Geldi" bir daha HİÇ üretilmiyordu
+// (26 Kas – 7 Ara arası 11 öldürülen koşu; kişi maçı Maçlarım'da görüp push almadı).
+// Çözüm: atamalar yazılmadan ÖNCE her yeni atama için ASSIGNED kuyruk satırı açılır,
+// vadesi koşu zaman aşımından uzun. Tur normal biterse reconcileAndNotify bunları düşürür
+// (asıl plan — Atama / Değişiklik / Güncellendi — uygulanmıştır). Süreç ölürse satırlar
+// kalır, sonraki turun flushDueNotifications'ı resolvePending ASSIGNED kuralıyla gönderir
+// (kişi hâlâ maçta + maç başlamadıysa). Bedeli: ölen turda Değişiklik/Güncellendi olacak
+// durum "Atama" olarak gider — sessiz kayıptan iyidir. Şema değişmez.
+export const SAFETY_NET_DELAY_MIN = 15; // sync-current.yml timeout-minutes (10) + pay
+
+let armedSafetyIds: number[] = [];
+
+// Yeni atamalar için emniyet satırlarını açar. Başlamış maçlar atlanır.
+export async function armAssignmentSafetyNet(items: NewAssignmentInfo[], now: Date = new Date()): Promise<void> {
+    if (DRY_RUN) return;
+    const future = items.filter(a => !isMatchStarted(a.tarih, a.saat, now));
+    if (future.length === 0) return;
+    const dueAt = new Date(now.getTime() + SAFETY_NET_DELAY_MIN * 60_000);
+    const rows = await db.matchNotificationOutbox.createManyAndReturn({
+        data: future.map(a => ({
+            userId: a.userId,
+            kind: "ASSIGNED",
+            contentKey: a.contentKey,
+            oldContentKey: null,
+            payload: toPayload({ kind: "ASSIGNED", userId: a.userId, contentKey: a.contentKey, match: a.matchData }),
+            dueAt,
+        })),
+        select: { id: true },
+    });
+    armedSafetyIds.push(...rows.map((r: { id: number }) => r.id));
+}
+
+// Tur normal bittiğinde emniyet satırlarını düşürür (plan zaten uygulandı).
+export async function disarmAssignmentSafetyNet(): Promise<void> {
+    const ids = armedSafetyIds;
+    armedSafetyIds = [];
+    await dropPending(ids, "Emniyet ağı: tur normal bitti");
+}
+
 // --- Teyit kararı (saf, DB'siz, testli) ---
 
 export interface PendingRow {
@@ -330,10 +373,14 @@ export async function reconcileAndNotify(
             cancellationCount: cancellations.reduce((sum, c) => sum + c.affectedUserIds.length, 0),
             shiftedCount: shifted.length,
         });
+        await disarmAssignmentSafetyNet();
         return;
     }
 
-    if (newAssignments.length === 0 && cancellations.length === 0 && shifted.length === 0) return;
+    if (newAssignments.length === 0 && cancellations.length === 0 && shifted.length === 0) {
+        await disarmAssignmentSafetyNet();
+        return;
+    }
 
     // Bekleyen iptaller sadece bu turda yeni ataması olan kişiler için anlamlı.
     const pending = await loadPendingCancels([...new Set(newAssignments.map(a => a.userId))]);
@@ -351,6 +398,8 @@ export async function reconcileAndNotify(
     const queuedCount = await enqueueNotifications(notifications);
     const immediate = notifications.filter(n => n.kind === "ASSIGNED");
     const failedImmediate = immediate.length > 0 ? await deliverNotifications(immediate) : [];
+    // Plan uygulandı (Atama gönderildi, diğerleri kuyrukta) → emniyet satırları gereksiz.
+    await disarmAssignmentSafetyNet();
     if (failedImmediate.length > 0) {
         // Atama anında gider; FCM geçici hata verdiyse kaybolmasın — kuyruktan yeniden denenir
         // (gönderim anında kişinin hâlâ maçta olduğu yeniden kontrol edilir).

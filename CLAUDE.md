@@ -105,6 +105,11 @@ Federasyon kadroyu **kademeli** doldurur; `matchKey` personel içerdiği için h
   Başlamış maçta `decideAssignmentOutcomes` → `EXPIRED_WINDOW` (atama silinmez), `filterFutureEvents` plandan süzer.
 - **Teyit kuyruğu:** Atama anında; İptal / Güncellendi / Değişiklik `match_notification_outbox`'a yazılıp `NOTIFY_CONFIRM_DELAY_MIN` (10) dk
   bekler, `notification-outbox.ts` → `flushDueNotifications` (her tur sonu) DB'den teyit edip gönderir/düşürür (`resolvePending`, saf).
+  **Atama emniyet ağı (2026-12-08):** `buildUserAssignments` atamaları yazmadan ÖNCE her yeni atama için `armAssignmentSafetyNet` ile
+  `ASSIGNED` outbox satırı açar (vade `SAFETY_NET_DELAY_MIN` 15 dk > `sync-current.yml` `timeout-minutes` 10 — test kilitler); tur normal
+  biterse `reconcileAndNotify` hepsini `disarmAssignmentSafetyNet` ile DROPPED yapar. Koşu zaman aşımında öldürülürse satırlar kalır, sonraki
+  tur "Maç Atamanız Geldi" gönderir. Sebep: 26 Kas–7 Ara 11 öldürülen koşuda atama yazılıp push hiç üretilmedi (sonraki tur "zaten var" sayar).
+  Timeout artırılırsa vade de artırılır.
   **"Maç Atamanız İptal Edildi" push'u ve "Maç İadesi" duyurusu GÖNDERİLMEZ** (kullanıcı kararı 2026-11-30, kafa karıştırıyordu; geri getirilmez):
   CANCELLED planlanır/kuyruğa girer/SENT işaretlenir (geri yazılana yeniden "Atandınız" + eşleşme için) ama `deliverNotifications` sadece
   `logCancelledMatches` ile Loglar'a (`MATCH_CANCELLATION_NOTICE`) iz yazar. Bekleyen iptal aynı kişinin yeni atamasıyla `planWithPending`'de eşleşir (aynı maç → sessiz, aynı gün → Değişiklik).
@@ -126,7 +131,7 @@ Federasyon kadroyu **kademeli** doldurur; `matchKey` personel içerdiği için h
 
 ## 8. Senkron ve Güvenli Çalıştırma
 
-- cron-job.org `repository_dispatch` dakikada bir; `MIN_SYNC_INTERVAL_SEC = 50` çift işi önler; `sync-current.yml`
+- cron-job.org `repository_dispatch` (gözlenen: günde ~480 koşu ≈ 3 dk'da bir, 2026-12 GitHub listesi); koşu `timeout-minutes: 10` — aşılırsa süreç öldürülür (`cancelled`), bkz. § 7 emniyet ağı; `MIN_SYNC_INTERVAL_SEC = 50` çift işi önler; `sync-current.yml`
   `concurrency: { group: sync-current, cancel-in-progress: false }`. Alt sınır runner açılışı (~40 sn – 3 dk).
 - **`NOTIFY_DRY_RUN=1` / workflow `dry_run`:** FAZ 2 kararları + `buildUserAssignments` yazması + push uygulanmaz, loglanır;
   **`ParsedMatch` upsert'i gerçekten çalışır.** `sync-archives-once.yml` `archive-full` modunda önce mutlaka `dry_run: true` ile sayı görülür.
