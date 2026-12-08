@@ -3,6 +3,7 @@ import { fuzzyNameSimilarity, MatchData } from "./lib/match-parser";
 import { resolveCellCandidates, CellResolution } from "./lib/name-match";
 import { upsertUserMatchAssignment, computeContentKey } from "./db-writer";
 import { logger } from "./logger";
+import { armAssignmentSafetyNet } from "./notification-outbox";
 
 // NOTIFY_DRY_RUN=1 → kullanıcı atama satırları DB'ye YAZILMAZ, sadece loglanır.
 // db-writer.ts'teki aynı isimli sabitle aynı ortam değişkenini paylaşır.
@@ -300,22 +301,6 @@ export async function buildUserAssignments(
         });
     }
 
-    if (!DRY_RUN) {
-        // Pool limit (5) aşılmasın diye küçük batch — 200 paralel pool'u tüketiyordu
-        const ASSIGN_BATCH = 5;
-        for (let i = 0; i < pendingAssignments.length; i += ASSIGN_BATCH) {
-            const batch = pendingAssignments.slice(i, i + ASSIGN_BATCH);
-            await Promise.all(batch.map(a =>
-                upsertUserMatchAssignment(a.userId, a.matchId, a.role, a.nameInSpreadsheet)
-            ));
-        }
-    } else {
-        logger.info("Atama oluşturma tamamlandı (DRY_RUN — DB'ye yazılmadı)", {
-            toplam: pendingAssignments.length,
-            yeniAtamaSayisi: pendingAssignments.filter(a => a.isNew).length,
-        });
-    }
-
     const newAssignments: NewAssignmentInfo[] = pendingAssignments
         .filter(a => a.isNew)
         .map(a => {
@@ -330,6 +315,25 @@ export async function buildUserAssignments(
                 matchData: match,
             };
         });
+
+    if (!DRY_RUN) {
+        // Atamalar yazılmadan ÖNCE emniyet ağı kurulur: süreç bu noktadan sonra ölürse
+        // "Maç Atamanız Geldi" kaybolmasın (bkz. notification-outbox.ts → armAssignmentSafetyNet).
+        await armAssignmentSafetyNet(newAssignments);
+        // Pool limit (5) aşılmasın diye küçük batch — 200 paralel pool'u tüketiyordu
+        const ASSIGN_BATCH = 5;
+        for (let i = 0; i < pendingAssignments.length; i += ASSIGN_BATCH) {
+            const batch = pendingAssignments.slice(i, i + ASSIGN_BATCH);
+            await Promise.all(batch.map(a =>
+                upsertUserMatchAssignment(a.userId, a.matchId, a.role, a.nameInSpreadsheet)
+            ));
+        }
+    } else {
+        logger.info("Atama oluşturma tamamlandı (DRY_RUN — DB'ye yazılmadı)", {
+            toplam: pendingAssignments.length,
+            yeniAtamaSayisi: pendingAssignments.filter(a => a.isNew).length,
+        });
+    }
 
     logger.info("Atama oluşturma tamamlandı", { assignmentCount, newAssignmentCount: newAssignments.length });
     return { assignmentCount, newAssignments };

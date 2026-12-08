@@ -319,7 +319,7 @@ model MatchNotificationOutbox {
   id            Int       @id @default(autoincrement())
   userId        Int
   user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  kind          String // "CANCELLED" | "UPDATED" | "CHANGED" | "ASSIGNED" (sadece FCM geçici hata yeniden denemesi)
+  kind          String // "CANCELLED" | "UPDATED" | "CHANGED" | "ASSIGNED" (FCM geçici hata yeniden denemesi + öldürülen koşu emniyet ağı)
   contentKey    String?
   oldContentKey String?
   payload       Json // bot change-notifier.ts → PlannedNotification
