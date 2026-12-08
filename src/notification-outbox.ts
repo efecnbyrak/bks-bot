@@ -114,13 +114,21 @@ export async function enqueueNotifications(notifications: PlannedNotification[],
 // durum "Atama" olarak gider — sessiz kayıptan iyidir. Şema değişmez.
 export const SAFETY_NET_DELAY_MIN = 15; // sync-current.yml timeout-minutes (10) + pay
 
-let armedSafetyIds: number[] = [];
+// Bu turda açılan emniyet satırları (kişi + maç anahtarıyla — gönderim anında tek tek düşürülebilsin).
+export interface ArmedSafetyRow { id: number; userId: number; contentKey: string | null }
+let armedSafety: ArmedSafetyRow[] = [];
 
-// Yeni atamalar için emniyet satırlarını açar. Başlamış maçlar atlanır.
-export async function armAssignmentSafetyNet(items: NewAssignmentInfo[], now: Date = new Date()): Promise<void> {
-    if (DRY_RUN) return;
+// Test için: bu turun bekleyen emniyet satırları (kopya).
+export function getArmedSafetyRows(): ArmedSafetyRow[] {
+    return [...armedSafety];
+}
+
+// Yeni atamalar için emniyet satırlarını açar. Başlamış maçlar atlanır. Açılan id'leri döner
+// (atama yazımı yarıda kalırsa çağıran bunları `releaseAssignmentSafetyNet` ile bırakır).
+export async function armAssignmentSafetyNet(items: NewAssignmentInfo[], now: Date = new Date()): Promise<number[]> {
+    if (DRY_RUN) return [];
     const future = items.filter(a => !isMatchStarted(a.tarih, a.saat, now));
-    if (future.length === 0) return;
+    if (future.length === 0) return [];
     const dueAt = new Date(now.getTime() + SAFETY_NET_DELAY_MIN * 60_000);
     const rows = await db.matchNotificationOutbox.createManyAndReturn({
         data: future.map(a => ({
@@ -131,15 +139,41 @@ export async function armAssignmentSafetyNet(items: NewAssignmentInfo[], now: Da
             payload: toPayload({ kind: "ASSIGNED", userId: a.userId, contentKey: a.contentKey, match: a.matchData }),
             dueAt,
         })),
-        select: { id: true },
+        select: { id: true, userId: true, contentKey: true },
     });
-    armedSafetyIds.push(...rows.map((r: { id: number }) => r.id));
+    const armed = rows as ArmedSafetyRow[];
+    armedSafety.push(...armed);
+    return armed.map(r => r.id);
 }
 
-// Tur normal bittiğinde emniyet satırlarını düşürür (plan zaten uygulandı).
+// Atama yazımı yarıda hata alınca: bu satırlar tur sonunda DÜŞÜRÜLMESİN diye listeden çıkarılır,
+// DB'de PENDING kalır. Yazılmış atamaya 15 dk sonra Atama gider; yazılmamış atamayı
+// resolvePending ("kişi hâlâ maçta mı") zaten düşürür. Aksi halde sonraki tur atamayı
+// "zaten var" sayar ve push hiç gitmez (review 2026-12-08, bulgu 1).
+export function releaseAssignmentSafetyNet(ids: number[]): void {
+    if (ids.length === 0) return;
+    const drop = new Set(ids);
+    armedSafety = armedSafety.filter(r => !drop.has(r.id));
+}
+
+// Anında gönderilen Atama'ların emniyet satırları hemen düşürülür: koşu gönderimin ortasında
+// öldürülürse push almış kişiye 15 dk sonra ikinci "Atama" gitmesin (review 2026-12-08, bulgu 2).
+async function disarmDelivered(sent: PlannedNotification[]): Promise<void> {
+    if (armedSafety.length === 0 || sent.length === 0) return;
+    const keys = new Set(sent.map(n => `${n.userId}|${n.contentKey ?? ""}`));
+    const ids: number[] = [];
+    armedSafety = armedSafety.filter(r => {
+        if (!keys.has(`${r.userId}|${r.contentKey ?? ""}`)) return true;
+        ids.push(r.id);
+        return false;
+    });
+    await dropPending(ids, "Emniyet ağı: Atama gönderildi");
+}
+
+// Tur normal bittiğinde kalan emniyet satırlarını düşürür (plan zaten uygulandı).
 export async function disarmAssignmentSafetyNet(): Promise<void> {
-    const ids = armedSafetyIds;
-    armedSafetyIds = [];
+    const ids = armedSafety.map(r => r.id);
+    armedSafety = [];
     await dropPending(ids, "Emniyet ağı: tur normal bitti");
 }
 
@@ -347,6 +381,7 @@ export async function deliverNotifications(
     const toDeliver = notifications.filter(n => n.kind !== "CANCELLED");
     const SEND_BATCH = 5;
     for (let i = 0; i < toDeliver.length; i += SEND_BATCH) {
+        const sentAssigned: PlannedNotification[] = [];
         await Promise.all(toDeliver.slice(i, i + SEND_BATCH).map(async n => {
             try {
                 const extra = n.kind === "CHANGED"
@@ -357,11 +392,18 @@ export async function deliverNotifications(
                     attempt: attemptOf(n),
                 });
                 if (res.transientFailedUserIds.length > 0) failed.push(n);
+                else if (n.kind === "ASSIGNED") sentAssigned.push(n);
             } catch (err: any) {
                 logger.error("Bildirim gönderilemedi", { kind: n.kind, userId: n.userId, error: err?.message });
                 failed.push(n);
             }
         }));
+        // Emniyet satırı düşürme hatası gönderimi durdurmaz: satır kalır, tur sonunda disarm düşürür.
+        try {
+            await disarmDelivered(sentAssigned);
+        } catch (err: any) {
+            logger.error("Emniyet satırı düşürülemedi", { error: err?.message });
+        }
     }
     return failed;
 }

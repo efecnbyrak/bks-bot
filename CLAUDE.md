@@ -110,6 +110,8 @@ Federasyon kadroyu **kademeli** doldurur; `matchKey` personel içerdiği için h
   biterse `reconcileAndNotify` hepsini `disarmAssignmentSafetyNet` ile DROPPED yapar. Koşu zaman aşımında öldürülürse satırlar kalır, sonraki
   tur "Maç Atamanız Geldi" gönderir. Sebep: 26 Kas–7 Ara 11 öldürülen koşuda atama yazılıp push hiç üretilmedi (sonraki tur "zaten var" sayar).
   Timeout artırılırsa vade de artırılır.
+  Gönderilen her Atama'nın satırı gönderim grubunda hemen düşer (`dropReason` "Emniyet ağı: Atama gönderildi" — gönderim ortasında ölen koşu çift Atama üretmesin);
+  atama yazımı yarıda hata alırsa o satırlar `releaseAssignmentSafetyNet` ile tur sonu düşürmesinden çıkarılır (PENDING kalır). İkisi gevşetilmez (review 2026-12-08).
   **"Maç Atamanız İptal Edildi" push'u ve "Maç İadesi" duyurusu GÖNDERİLMEZ** (kullanıcı kararı 2026-11-30, kafa karıştırıyordu; geri getirilmez):
   CANCELLED planlanır/kuyruğa girer/SENT işaretlenir (geri yazılana yeniden "Atandınız" + eşleşme için) ama `deliverNotifications` sadece
   `logCancelledMatches` ile Loglar'a (`MATCH_CANCELLATION_NOTICE`) iz yazar. Bekleyen iptal aynı kişinin yeni atamasıyla `planWithPending`'de eşleşir (aynı maç → sessiz, aynı gün → Değişiklik).
