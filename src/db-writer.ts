@@ -864,6 +864,18 @@ export async function detectAndMarkCancelledMatches(
         ...shiftDecisions.map(d => d.fromMatchId),
     ]);
 
+    // Canlıda aday satırların atama sayısı TEK sorguda okunur (2026-12-08; eskiden satır başına
+    // bir count — büyük turda dakikalar sürüp 10 dk zaman aşımına yol açıyordu). Okuma, taşıma
+    // ve silmelerden SONRA yapılır (eskisiyle aynı an); sonuç birebir aynı: atama sayısı > 0.
+    const rowsWithAssignments = new Set<number>();
+    if (!DRY_RUN && candidateRowIds.size > 0) {
+        const grouped = await db.userMatchAssignment.groupBy({
+            by: ["matchId"],
+            where: { matchId: { in: [...candidateRowIds] } },
+        });
+        for (const g of grouped as { matchId: number }[]) rowsWithAssignments.add(g.matchId);
+    }
+
     const rowsToCancel: { id: number; reason: string }[] = [];
     for (const rowId of candidateRowIds) {
         // DRY_RUN'da taşıma yapılmadığı için count gerçekçi olmaz — kararı decisions'tan türet.
@@ -871,7 +883,7 @@ export async function detectAndMarkCancelledMatches(
             ? decisions.some(d =>
                 (d.kind === "KEPT" && d.fromMatchId === rowId) ||
                 (d.kind === "ROW_SHIFTED" && d.toMatchId === rowId))
-            : (await db.userMatchAssignment.count({ where: { matchId: rowId } })) > 0;
+            : rowsWithAssignments.has(rowId);
 
         if (!stillHasAssignments) {
             const isRealCancellation = cancelledMap.has(rowId) &&
@@ -883,11 +895,19 @@ export async function detectAndMarkCancelledMatches(
         }
     }
 
+    // Sebep başına tek toplu yazma (2026-12-08; eskiden satır başına bir update). Alanlar aynı.
     if (!DRY_RUN) {
+        const idsByReason = new Map<string, number[]>();
         for (const r of rowsToCancel) {
-            await db.parsedMatch.update({
-                where: { id: r.id },
-                data: { cancelledAt: new Date(), cancelReason: r.reason },
+            const list = idsByReason.get(r.reason) ?? [];
+            list.push(r.id);
+            idsByReason.set(r.reason, list);
+        }
+        const cancelledAt = new Date();
+        for (const [reason, ids] of idsByReason) {
+            await db.parsedMatch.updateMany({
+                where: { id: { in: ids } },
+                data: { cancelledAt, cancelReason: reason },
             });
         }
     }

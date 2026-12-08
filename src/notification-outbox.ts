@@ -340,21 +340,28 @@ export async function deliverNotifications(
         logger.info("İptal bildirimi gönderilmedi (kapalı)", { mac: cancelGroups.size });
     }
 
-    for (const n of notifications) {
-        if (n.kind === "CANCELLED") continue;
-        try {
-            const extra = n.kind === "CHANGED"
-                ? { oldMatchName: n.oldMatch?.mac_adi ?? "", newMatchName: n.match.mac_adi }
-                : undefined;
-            const res = await sendMatchPush([n.userId], n.kind, notificationText(n), extra, {
-                refKey: n.contentKey,
-                attempt: attemptOf(n),
-            });
-            if (res.transientFailedUserIds.length > 0) failed.push(n);
-        } catch (err: any) {
-            logger.error("Bildirim gönderilemedi", { kind: n.kind, userId: n.userId, error: err?.message });
-            failed.push(n);
-        }
+    // 5'erli paralel gönderim (2026-12-08): sırayla gönderimde kişi başına ~1,5 sn sürüyordu
+    // (ABD runner ↔ Frankfurt DB); 288 atamalık turda ~7 dk → 10 dk zaman aşımı. 5 = DB
+    // havuz limiti (user-matcher ASSIGN_BATCH ile aynı). Her bildirim yine ayrı ve kendi
+    // hatasıyla ele alınır; sonuç/teslim kaydı mantığı değişmedi.
+    const toDeliver = notifications.filter(n => n.kind !== "CANCELLED");
+    const SEND_BATCH = 5;
+    for (let i = 0; i < toDeliver.length; i += SEND_BATCH) {
+        await Promise.all(toDeliver.slice(i, i + SEND_BATCH).map(async n => {
+            try {
+                const extra = n.kind === "CHANGED"
+                    ? { oldMatchName: n.oldMatch?.mac_adi ?? "", newMatchName: n.match.mac_adi }
+                    : undefined;
+                const res = await sendMatchPush([n.userId], n.kind, notificationText(n), extra, {
+                    refKey: n.contentKey,
+                    attempt: attemptOf(n),
+                });
+                if (res.transientFailedUserIds.length > 0) failed.push(n);
+            } catch (err: any) {
+                logger.error("Bildirim gönderilemedi", { kind: n.kind, userId: n.userId, error: err?.message });
+                failed.push(n);
+            }
+        }));
     }
     return failed;
 }
