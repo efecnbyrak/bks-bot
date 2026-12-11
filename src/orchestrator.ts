@@ -218,7 +218,7 @@ export async function runSync(folderKey: string): Promise<RunSyncResult> {
                 // hakem listesinden isim silinmesi iade sayılır. Bildirim burada GÖNDERİLMEZ —
                 // tüm klasörler (current + arşiv) işlendikten sonra index.ts'deki reconcileAndNotify
                 // adımında "iptal mi, güncelleme mi, başka maça atanma mı" ayrımı yapılıp öyle gönderilir.
-                const scan = await detectAndMarkCancelledMatches(driveFileDbId, matches);
+                const scan = await detectAndMarkCancelledMatches(driveFileDbId, matches, seasonKey);
                 runResult.cancellations.push(...scan.cancelled);
                 runResult.shifted.push(...scan.shifted);
 

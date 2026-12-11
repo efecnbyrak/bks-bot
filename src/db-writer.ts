@@ -5,6 +5,7 @@ import { DriveSpreadsheet } from "./lib/google-drive";
 import { logger } from "./logger";
 import { runPerKeyInBatches } from "./lib/per-key-batches";
 import { isMatchStarted } from "./lib/match-time";
+import { FINGERPRINT_SQL, FingerprintRow, planActiveRowReuse } from "./lib/active-row-reuse";
 
 // İlk kurulum koruması: DB'de hiç parsedMatch yoksa bu, sistemin ilk çalışması demektir.
 // Bu durumda tüm atamalar "yeni" sayılacağından, binlerce yanlış bildirim gitmemesi için
@@ -177,13 +178,10 @@ export function didWriteParsedMatchesThisRun(): boolean {
     return parsedMatchesWritten;
 }
 
-export async function upsertParsedMatches(
-    matches: MatchData[],
-    driveFileDbId: number,
-    sezon: string
-): Promise<number[]> {
-    if (matches.length > 0) parsedMatchesWritten = true;
-    const rows = matches.map(match => ({
+// Bir maçın parsed_matches satırı — upsert'in yazdığı nesne. İptal tespiti de bellekteki
+// satırı DB'dekiyle karşılaştırırken (active-row-reuse.ts) AYNI nesneyi kurar; tek yerde durur.
+export function toParsedMatchRow(match: MatchData, driveFileDbId: number, sezon: string) {
+    return {
         matchKey: computeMatchKey(match),
         contentKey: computeContentKey(match),
         macAdi: match.mac_adi,
@@ -207,7 +205,17 @@ export async function upsertParsedMatches(
         kaynakSekme: match.kaynak_sekme ?? null,
         kaynakSatir: match.kaynak_satir ?? null,
         driveFileId: driveFileDbId,
-    }));
+    };
+}
+
+export async function upsertParsedMatches(
+    matches: MatchData[],
+    driveFileDbId: number,
+    sezon: string
+): Promise<number[]> {
+    if (matches.length > 0) parsedMatchesWritten = true;
+    const rows = matches.map(match => toParsedMatchRow(match, driveFileDbId, sezon));
+
 
     // Batch insert: skip duplicates on matchKey, then update changed rows
     for (let i = 0; i < rows.length; i += BATCH_SIZE) {
@@ -647,9 +655,61 @@ export interface CancellationScanResult {
     shifted: ShiftedAssignmentInfo[];
 }
 
+// Verilen contentKey'lerin TÜM aktif satırları (eski sorgunun birebir sonucu):
+// `{ matchKey, driveFileId, ...MATCH_DATA_SELECT }`. SUPA-EGRESS (2026-12-11): önce sadece parmak
+// izleri okunur; bu turda bu dosyadan yazılmış ve parmak izi bellekteki satırla birebir aynı olan
+// satırın verisi bellekten alınır, diğerleri DB'den tam okunur (bkz. lib/active-row-reuse.ts).
+// `sezon` verilmezse (eski çağıran) doğrudan tam okuma yapılır.
+async function loadActiveRowsForContentKeys(
+    contentKeys: string[],
+    driveFileDbId: number,
+    currentMatches: MatchData[],
+    sezon: string | undefined,
+): Promise<({ matchKey: string; driveFileId: number | null; id: number; contentKey: string | null } & MatchDataRow)[]> {
+    const fullSelect = { matchKey: true, driveFileId: true, ...MATCH_DATA_SELECT } as const;
+    if (sezon === undefined) {
+        return db.parsedMatch.findMany({
+            where: { contentKey: { in: contentKeys }, cancelledAt: null },
+            select: fullSelect,
+        });
+    }
+
+    const fpRows = await db.$queryRawUnsafe<FingerprintRow[]>(
+        `SELECT id, "matchKey", "driveFileId", "contentKey", ${FINGERPRINT_SQL} AS fp
+         FROM parsed_matches WHERE "contentKey" = ANY($1::text[]) AND "cancelledAt" IS NULL`,
+        contentKeys,
+    );
+
+    // Bellekteki adaylar: bu dosyanın bu turda yazılan satırları (aynı matchKey'li birden çok
+    // satır olabilir — parmak izi hangisine uyuyorsa o).
+    const memoryByMatchKey = new Map<string, MatchDataRow[]>();
+    for (const m of currentMatches) {
+        const row = toParsedMatchRow(m, driveFileDbId, sezon);
+        const arr = memoryByMatchKey.get(row.matchKey) ?? [];
+        arr.push(row);
+        memoryByMatchKey.set(row.matchKey, arr);
+    }
+
+    const { resolved, fetchIds } = planActiveRowReuse(fpRows, memoryByMatchKey);
+    const fetched = fetchIds.length > 0
+        ? await db.parsedMatch.findMany({ where: { id: { in: fetchIds } }, select: fullSelect })
+        : [];
+    const fetchedById = new Map(fetched.map(r => [r.id, r]));
+
+    const out: ({ matchKey: string; driveFileId: number | null; id: number; contentKey: string | null } & MatchDataRow)[] = [];
+    for (let i = 0; i < fpRows.length; i++) {
+        const r = resolved[i] ?? fetchedById.get(fpRows[i].id);
+        // İki sorgu arasında satır silinmişse atlanır (eski tek sorguda da görünmezdi).
+        if (r) out.push(r);
+    }
+    logger.info("İptal tespiti aktif satırlar", { toplam: fpRows.length, bellekten: fpRows.length - fetchIds.length, dbden: fetchIds.length });
+    return out;
+}
+
 export async function detectAndMarkCancelledMatches(
     driveFileDbId: number,
-    currentMatches: MatchData[]
+    currentMatches: MatchData[],
+    sezon?: string
 ): Promise<CancellationScanResult> {
     // Bu dosyadaki maçların contentKey'leri (arşive taşınma kontrolü için) ve
     // matchKey'leri (kadro dahil — hangi satırın güncel olduğunu seçmek için).
@@ -702,10 +762,7 @@ export async function detectAndMarkCancelledMatches(
     ];
 
     const activeRowsRaw = touchedContentKeys.length > 0
-        ? await db.parsedMatch.findMany({
-              where: { contentKey: { in: touchedContentKeys }, cancelledAt: null },
-              select: { matchKey: true, driveFileId: true, ...MATCH_DATA_SELECT },
-          })
+        ? await loadActiveRowsForContentKeys(touchedContentKeys, driveFileDbId, currentMatches, sezon)
         : [];
 
     const rowToMatchData = parsedRowToMatchData;
