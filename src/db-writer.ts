@@ -249,8 +249,12 @@ export async function upsertParsedMatches(
             const UPDATE_BATCH = 5;
             for (let j = 0; j < toUpdate.length; j += UPDATE_BATCH) {
                 const updateBatch = toUpdate.slice(j, j + UPDATE_BATCH);
-                await Promise.all(updateBatch.map(r =>
-                    db.parsedMatch.update({
+                // SUPA-EGRESS (2026-12-11): `update` yazdığı satırı tüm sütunlarıyla geri döndürüyordu (sonuç
+                // kullanılmıyor; 30 dk'da 949 satır, egress'in %21'i). `updateMany` AYNI yazmayı yapar ve
+                // @updatedAt'i yine yeniler (web `excludeStaleRows` / supersede buna bağlı — değişmeyen satır da
+                // her turda yazılmaya DEVAM EDER), ama sadece sayı döner. Satır yoksa `update` gibi hata atılır.
+                await Promise.all(updateBatch.map(async r => {
+                    const res = await db.parsedMatch.updateMany({
                         where: { matchKey: r.matchKey },
                         data: {
                             contentKey: r.contentKey,
@@ -278,8 +282,9 @@ export async function upsertParsedMatches(
                             cancelledAt: null,
                             cancelReason: null,
                         },
-                    })
-                ));
+                    });
+                    if (res.count !== 1) throw new Error(`parsedMatch güncellenemedi (matchKey=${r.matchKey}, count=${res.count})`);
+                }));
             }
         }
     }
