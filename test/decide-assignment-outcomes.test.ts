@@ -285,3 +285,49 @@ describe("kanonik satır seçimi — dosyada fiilen bulunan satır kazanır", ()
         assert.equal(out[0].kind, "KEPT");
     });
 });
+
+// SUPA-EGRESS (2026-12-11): iptal tespiti sadece contentKeysNeedingRows'un verdiği anahtarların
+// satırlarını okur. Kilit: süzülmüş satırlarla karar, tüm satırlarla kararın BİREBİR aynısı.
+describe("contentKeysNeedingRows", () => {
+    const { contentKeysNeedingRows } = require("../src/db-writer");
+    const now = new Date("2026-12-11T12:00:00Z");
+    const past = { tarih: "01.12.2026", saat: "16:00" };
+    const future = { tarih: "20.12.2026", saat: "16:00" };
+
+    test("dosyadaki (geçmiş dahil) + dosyada olmayan gelecek alınır; dosyada olmayan geçmiş ve null atlanır", () => {
+        const keys = contentKeysNeedingRows([
+            { contentKey: "inPast", ...past }, { contentKey: "inFuture", ...future },
+            { contentKey: "outPast", ...past }, { contentKey: "outFuture", ...future },
+            { contentKey: null, ...future }, { contentKey: "inPast", ...past },
+        ], new Set(["inPast", "inFuture"]), now);
+        assert.deepEqual([...keys].sort(), ["inFuture", "inPast", "outFuture"]);
+    });
+
+    test("süzülmüş satırlarla kararlar tüm satırlarla aynı", () => {
+        const assignments: AssignmentDecisionInput["assignments"] = [
+            { userId: 1, nameInSpreadsheet: "A", match: { id: 1, contentKey: "inPast", macAdi: "x", ...past } },
+            { userId: 2, nameInSpreadsheet: "B", match: { id: 2, contentKey: "inPast", macAdi: "x", ...past } }, // eski satır → ROW_SHIFTED
+            { userId: 3, nameInSpreadsheet: "C", match: { id: 3, contentKey: "inFuture", macAdi: "y", ...future } }, // kadrodan çıktı → CANCELLED
+            { userId: 4, nameInSpreadsheet: "D", match: { id: 4, contentKey: "outPast", macAdi: "z", ...past } },
+            { userId: 5, nameInSpreadsheet: "E", match: { id: 5, contentKey: "outFuture", macAdi: "w", ...future } },
+            { userId: 6, nameInSpreadsheet: "F", match: { id: 6, contentKey: "movedFuture", macAdi: "v", ...future } },
+        ];
+        const all = new Map([
+            ["inPast", [{ id: 1, data: md({ hakemler: ["A"] }) }, { id: 10, data: md({ hakemler: ["A", "B"] }) }]],
+            ["inFuture", [{ id: 3, data: md({ hakemler: ["Q"] }) }]],
+            ["outPast", [{ id: 4, data: md({ hakemler: ["D"] }) }]],
+            ["outFuture", [{ id: 5, data: md({ hakemler: ["E"] }) }]],
+            ["movedFuture", [{ id: 6, data: md({ hakemler: ["F"] }) }]],
+        ]);
+        const cur = new Set(["inPast", "inFuture"]);
+        const needed = new Set(contentKeysNeedingRows(assignments.map(a => ({ ...a.match, saat: a.match.saat ?? null })), cur, now));
+        const filtered = new Map([...all].filter(([k]) => needed.has(k)));
+        const base = { currentFileContentKeys: cur, movedContentKeys: new Set(["movedFuture"]), now };
+        const a = decideAssignmentOutcomes({ assignments, activeRowsByContentKey: all, ...base });
+        const b = decideAssignmentOutcomes({ assignments, activeRowsByContentKey: filtered, ...base });
+        assert.deepEqual(b, a);
+        assert.deepEqual(a.map((d: { kind: string }) => d.kind), ["ROW_SHIFTED", "ROW_SHIFTED", "CANCELLED", "EXPIRED_WINDOW", "CANCELLED", "MOVED"]);
+        // CANCELLED bildirimi için gereken satır verisi (matchData) süzülmüş kümede duruyor.
+        for (const d of b.filter((x: { kind: string }) => x.kind === "CANCELLED")) assert.ok(needed.has(d.contentKey));
+    });
+});

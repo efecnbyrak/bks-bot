@@ -709,6 +709,26 @@ export async function loadActiveRowsForContentKeys(
     return out;
 }
 
+// İptal tespitinde aktif satırları tam okunması gereken contentKey'ler. `decideAssignmentOutcomes`
+// satır verisini (activeRowsByContentKey / activeRowDataById) SADECE iki durumda okur:
+//  1) contentKey şu anki dosyada → kanonik satır / ROW_SHIFTED (maç başlamış olsa da),
+//  2) dosyada yok ve maç BAŞLAMAMIŞ → CANCELLED olabilir, bildirim metni `matchData` ister.
+// Dosyada olmayan BAŞLAMIŞ maç her zaman MOVED / EXPIRED_WINDOW olur, verisi okunmaz — eskiden
+// bu geçmiş maçların tüm satırları her turda boşuna okunuyordu (dosya 4: 329 satırın 305'i).
+// "Başladı" zamanla sadece false→true döner; burada başlamış sayılan, kararda da başlamış sayılır.
+export function contentKeysNeedingRows(
+    matches: { contentKey: string | null; tarih: string; saat: string | null }[],
+    currentContentKeys: Set<string>,
+    now: Date = new Date(),
+): string[] {
+    const out = new Set<string>();
+    for (const m of matches) {
+        if (!m.contentKey) continue;
+        if (currentContentKeys.has(m.contentKey) || !isMatchStarted(m.tarih, m.saat, now)) out.add(m.contentKey);
+    }
+    return [...out];
+}
+
 export async function detectAndMarkCancelledMatches(
     driveFileDbId: number,
     currentMatches: MatchData[],
@@ -760,9 +780,8 @@ export async function detectAndMarkCancelledMatches(
 
     // Bu atamaların dokunduğu tüm contentKey'ler için, o maça ait TÜM aktif ParsedMatch
     // satırlarını çek (kademeli doldurma sonucu bir maç birden fazla satır olabilir).
-    const touchedContentKeys = [
-        ...new Set(existingAssignments.map(a => a.match.contentKey).filter((ck): ck is string => !!ck)),
-    ];
+    // SUPA-EGRESS (2026-12-11): sadece kararın gerçekten okuduğu contentKey'ler (bkz. contentKeysNeedingRows).
+    const touchedContentKeys = contentKeysNeedingRows(existingAssignments.map(a => a.match), currentContentKeys);
 
     const activeRowsRaw = touchedContentKeys.length > 0
         ? await loadActiveRowsForContentKeys(touchedContentKeys, driveFileDbId, currentMatches, sezon)

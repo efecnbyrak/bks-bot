@@ -100,6 +100,9 @@ Federasyon kadroyu **kademeli** doldurur; `matchKey` personel içerdiği için h
   parmak iziyle okur (`lib/active-row-reuse.ts` → `FINGERPRINT_SQL` ↔ `matchDataRowFingerprint`, kodlama birebir ikiz —
   biri değişirse diğeri); bu turda yazılan ve izi bellekteki satırla aynı olanın verisi bellekten, diğerleri DB'den tam okunur.
   `MATCH_DATA_SELECT`'e alan eklenirse iki ize de eklenir. Satır nesnesi tek yerde: `toParsedMatchRow`.
+  Okunan anahtarlar `contentKeysNeedingRows` ile süzülür: dosyada olmayan BAŞLAMIŞ maçın satırları okunmaz (karar
+  MOVED/EXPIRED_WINDOW, veri kullanılmaz). `decideAssignmentOutcomes` satır verisini okuyan yeni bir dal eklerse bu süzgeç de güncellenir
+  (`test/decide-assignment-outcomes.test.ts` eşdeğerlik testi kilitler).
 - **Atama yazımı:** `assignmentsNeedingWrite` (user-matcher) rolü + hücre adı DB'dekiyle aynı atamayı yeniden upsert ETMEZ
   (`UserMatchAssignment.updatedAt`'i okuyan yok — web/mobil/bot 2026-12-11 tarandı). Aynı kişi+maç turda 2+ kez geçerse hepsi yazılır.
 
