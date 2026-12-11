@@ -103,6 +103,7 @@ Federasyon kadroyu **kademeli** doldurur; `matchKey` personel içerdiği için h
   Okunan anahtarlar `contentKeysNeedingRows` ile süzülür: dosyada olmayan BAŞLAMIŞ maçın satırları okunmaz (karar
   MOVED/EXPIRED_WINDOW, veri kullanılmaz). `decideAssignmentOutcomes` satır verisini okuyan yeni bir dal eklerse bu süzgeç de güncellenir
   (`test/decide-assignment-outcomes.test.ts` eşdeğerlik testi kilitler).
+- **ParsedMatch güncelleme (2026-12-11):** `upsertParsedMatches` mevcut satırı `updateMany` ile yazar (satırı geri döndürmez — egress). Değişmeyen satır da **her turda yazılmaya devam eder**: web `excludeStaleRows` ("son senkrondan 1 sa eski satır hayalettir") ve supersede/seans (en yeni `updatedAt` = son kadro) buna bağlı — "değişmeyeni atla" optimizasyonu YAPILMAZ.
 - **Atama yazımı:** `assignmentsNeedingWrite` (user-matcher) rolü + hücre adı DB'dekiyle aynı atamayı yeniden upsert ETMEZ
   (`UserMatchAssignment.updatedAt`'i okuyan yok — web/mobil/bot 2026-12-11 tarandı). Aynı kişi+maç turda 2+ kez geçerse hepsi yazılır.
 
