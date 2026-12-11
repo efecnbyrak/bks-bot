@@ -659,22 +659,25 @@ export interface CancellationScanResult {
 // `{ matchKey, driveFileId, ...MATCH_DATA_SELECT }`. SUPA-EGRESS (2026-12-11): önce sadece parmak
 // izleri okunur; bu turda bu dosyadan yazılmış ve parmak izi bellekteki satırla birebir aynı olan
 // satırın verisi bellekten alınır, diğerleri DB'den tam okunur (bkz. lib/active-row-reuse.ts).
-// `sezon` verilmezse (eski çağıran) doğrudan tam okuma yapılır.
-async function loadActiveRowsForContentKeys(
+// `sezon` verilmezse (eski çağıran) doğrudan tam okuma yapılır. `client` sadece test içindir
+// (DB istemcisi sahtesiyle sıra/geri düşme kuralları kilitlenir); üretimde hep `db`.
+export type ActiveRowsClient = Pick<typeof db, "$queryRawUnsafe"> & { parsedMatch: Pick<typeof db.parsedMatch, "findMany"> };
+export async function loadActiveRowsForContentKeys(
     contentKeys: string[],
     driveFileDbId: number,
     currentMatches: MatchData[],
     sezon: string | undefined,
+    client: ActiveRowsClient = db,
 ): Promise<({ matchKey: string; driveFileId: number | null; id: number; contentKey: string | null } & MatchDataRow)[]> {
     const fullSelect = { matchKey: true, driveFileId: true, ...MATCH_DATA_SELECT } as const;
     if (sezon === undefined) {
-        return db.parsedMatch.findMany({
+        return client.parsedMatch.findMany({
             where: { contentKey: { in: contentKeys }, cancelledAt: null },
             select: fullSelect,
         });
     }
 
-    const fpRows = await db.$queryRawUnsafe<FingerprintRow[]>(
+    const fpRows = await client.$queryRawUnsafe<FingerprintRow[]>(
         `SELECT id, "matchKey", "driveFileId", "contentKey", ${FINGERPRINT_SQL} AS fp
          FROM parsed_matches WHERE "contentKey" = ANY($1::text[]) AND "cancelledAt" IS NULL`,
         contentKeys,
@@ -692,7 +695,7 @@ async function loadActiveRowsForContentKeys(
 
     const { resolved, fetchIds } = planActiveRowReuse(fpRows, memoryByMatchKey);
     const fetched = fetchIds.length > 0
-        ? await db.parsedMatch.findMany({ where: { id: { in: fetchIds } }, select: fullSelect })
+        ? await client.parsedMatch.findMany({ where: { id: { in: fetchIds } }, select: fullSelect })
         : [];
     const fetchedById = new Map(fetched.map(r => [r.id, r]));
 

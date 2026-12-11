@@ -111,3 +111,65 @@ describe("assignmentsNeedingWrite", () => {
         assert.equal(out.length, 2);
     });
 });
+
+// loadActiveRowsForContentKeys: DB sahtesiyle — izi tutan satır bellekten, tutmayan DB'den;
+// çıktı sırası parmak izi sorgusunun sırası; iki sorgu arasında silinen satır atlanır.
+describe("loadActiveRowsForContentKeys", () => {
+    const { loadActiveRowsForContentKeys, toParsedMatchRow, computeMatchKey, computeContentKey } = require("../src/db-writer");
+    const match = {
+        mac_adi: "A - B", tarih: "12.12.2026", saat: "19:00", salon: "Salon", kategori: "U16", ligTuru: "YEREL",
+        hafta: 3, hakemler: ["Ali Veli"], masa_gorevlileri: [], saglikcilar: [], istatistikciler: [],
+        gozlemciler: [], sahaKomiserleri: [], kaynak_dosya: "dosya.xlsx",
+    };
+    const mk = computeMatchKey(match);
+    const ck = computeContentKey(match);
+    const memRow = toParsedMatchRow(match, 7, "2026-2027");
+    const dbRow = (id: number) => ({ ...base, id, matchKey: `k${id}`, driveFileId: 9, contentKey: ck, macAdi: `DB${id}` });
+
+    function fakeClient(fp: FingerprintRow[], full: ReturnType<typeof dbRow>[]) {
+        const calls: { raw: number; findManyArgs: unknown[] } = { raw: 0, findManyArgs: [] };
+        const client = {
+            $queryRawUnsafe: async () => { calls.raw++; return fp; },
+            parsedMatch: { findMany: async (args: { where: { id?: { in: number[] } } }) => {
+                calls.findManyArgs.push(args);
+                const ids = args.where.id?.in;
+                return ids ? full.filter(r => ids.includes(r.id)) : full;
+            } },
+        };
+        return { client, calls };
+    }
+
+    test("izi tutan bellekten, tutmayan DB'den; sıra korunur; silinen atlanır", async () => {
+        const fp: FingerprintRow[] = [
+            { id: 1, matchKey: "k1", driveFileId: 9, contentKey: ck, fp: "x" },
+            { id: 2, matchKey: mk, driveFileId: 7, contentKey: ck, fp: matchDataRowFingerprint(memRow) },
+            { id: 3, matchKey: "k3", driveFileId: 9, contentKey: ck, fp: "y" }, // arada silindi
+            { id: 4, matchKey: mk, driveFileId: 7, contentKey: ck, fp: "z" },   // aynı matchKey, iz farklı
+        ];
+        const { client, calls } = fakeClient(fp, [dbRow(4), dbRow(1)]);
+        const out = await loadActiveRowsForContentKeys([ck], 7, [match], "2026-2027", client);
+        assert.deepEqual(out.map((r: { id: number }) => r.id), [1, 2, 4]);
+        assert.equal(out[0].macAdi, "DB1");
+        assert.equal(out[1].macAdi, "A - B");
+        assert.equal(out[1].driveFileId, 7);
+        assert.equal(out[2].macAdi, "DB4");
+        assert.deepEqual(Object.keys(out[1]).sort(), Object.keys(dbRow(0)).sort(), "fazladan alan sızmaz");
+        assert.equal(calls.raw, 1);
+        assert.deepEqual((calls.findManyArgs[0] as { where: { id: { in: number[] } } }).where.id.in, [1, 3, 4]);
+    });
+
+    test("hepsi bellekten → ikinci sorgu yok", async () => {
+        const fp: FingerprintRow[] = [{ id: 2, matchKey: mk, driveFileId: 7, contentKey: ck, fp: matchDataRowFingerprint(memRow) }];
+        const { client, calls } = fakeClient(fp, []);
+        const out = await loadActiveRowsForContentKeys([ck], 7, [match], "2026-2027", client);
+        assert.equal(out.length, 1);
+        assert.equal(calls.findManyArgs.length, 0);
+    });
+
+    test("sezon yoksa eski tam okuma, iz sorgusu yok", async () => {
+        const { client, calls } = fakeClient([], [dbRow(1)]);
+        const out = await loadActiveRowsForContentKeys([ck], 7, [match], undefined, client);
+        assert.equal(out.length, 1);
+        assert.equal(calls.raw, 0);
+    });
+});
