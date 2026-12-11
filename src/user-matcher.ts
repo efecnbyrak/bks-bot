@@ -64,6 +64,27 @@ export interface NewAssignmentInfo {
     matchData: MatchData;
 }
 
+// Yazılması gereken atamalar: DB'de olmayan ya da rolü/hücre adı farklı olanlar. DB'deki satır
+// birebir aynıysa upsert sadece updatedAt'i değiştirirdi (okuyan yok) — atlanır. Aynı
+// (userId, matchId) bu turda birden çok kez geçiyorsa (aynı matchKey'li iki maç satırı) sonuç
+// yazım sırasına bağlı olduğundan hepsi eskisi gibi yazılır. Sıra korunur.
+export function assignmentsNeedingWrite<T extends { userId: number; matchId: number; role: string; nameInSpreadsheet: string }>(
+    pending: T[],
+    stored: Map<string, { role: string; nameInSpreadsheet: string }>,
+): T[] {
+    const seen = new Map<string, number>();
+    for (const a of pending) {
+        const k = `${a.userId}:${a.matchId}`;
+        seen.set(k, (seen.get(k) ?? 0) + 1);
+    }
+    return pending.filter(a => {
+        const k = `${a.userId}:${a.matchId}`;
+        if ((seen.get(k) ?? 0) > 1) return true;
+        const s = stored.get(k);
+        return !s || s.role !== a.role || s.nameInSpreadsheet !== a.nameInSpreadsheet;
+    });
+}
+
 async function loadActiveUsers(): Promise<UserProfile[]> {
     const referees = await db.referee.findMany({
         where: { user: { isActive: true, isApproved: true } },
@@ -136,9 +157,19 @@ export async function buildUserAssignments(
     const existing = touchedContentKeys.length > 0
         ? await db.userMatchAssignment.findMany({
               where: { match: { contentKey: { in: touchedContentKeys } } },
-              select: { userId: true, createdAt: true, match: { select: { contentKey: true } } },
+              select: {
+                  userId: true, createdAt: true, matchId: true, role: true, nameInSpreadsheet: true,
+                  match: { select: { contentKey: true } },
+              },
           })
         : [];
+    // Mevcut (userId, matchId) satırının rol + hücre adı — aynısı yeniden yazılmasın diye
+    // (SUPA-EGRESS 2026-12-11: her turda dosyanın tüm atamaları upsert ediliyor, her biri satırı
+    // geri döndürüyordu). Aynı sorgu zaten dosyanın tüm maçlarının atamalarını getiriyor.
+    const storedAssignment = new Map<string, { role: string; nameInSpreadsheet: string }>();
+    for (const e of existing as { userId: number; matchId: number; role: string; nameInSpreadsheet: string }[]) {
+        storedAssignment.set(`${e.userId}:${e.matchId}`, { role: e.role, nameInSpreadsheet: e.nameInSpreadsheet });
+    }
     // Kişi+maç için en son atama zamanı.
     const lastAssignedAt = new Map<string, Date>();
     for (const e of existing as { userId: number; createdAt: Date; match: { contentKey: string | null } }[]) {
@@ -322,9 +353,10 @@ export async function buildUserAssignments(
         const safetyIds = await armAssignmentSafetyNet(newAssignments);
         // Pool limit (5) aşılmasın diye küçük batch — 200 paralel pool'u tüketiyordu
         const ASSIGN_BATCH = 5;
+        const toWrite = assignmentsNeedingWrite(pendingAssignments, storedAssignment);
         try {
-            for (let i = 0; i < pendingAssignments.length; i += ASSIGN_BATCH) {
-                const batch = pendingAssignments.slice(i, i + ASSIGN_BATCH);
+            for (let i = 0; i < toWrite.length; i += ASSIGN_BATCH) {
+                const batch = toWrite.slice(i, i + ASSIGN_BATCH);
                 await Promise.all(batch.map(a =>
                     upsertUserMatchAssignment(a.userId, a.matchId, a.role, a.nameInSpreadsheet)
                 ));

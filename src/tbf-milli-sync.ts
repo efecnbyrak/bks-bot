@@ -141,7 +141,7 @@ async function processTab(
     const { assignmentCount, newAssignments } = await buildUserAssignments(matches, matchIds);
     result.newAssignments.push(...newAssignments);
 
-    const scan = await detectAndMarkCancelledMatches(driveFileDbId, matches);
+    const scan = await detectAndMarkCancelledMatches(driveFileDbId, matches, seasonKey);
     result.cancellations.push(...scan.cancelled);
     result.shifted.push(...scan.shifted);
 

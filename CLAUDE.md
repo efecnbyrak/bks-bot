@@ -93,9 +93,15 @@ Federasyon kadroyu **kademeli** doldurur; `matchKey` personel içerdiği için h
 - Reconcile sadece `filesChanged` dosyalarda çalışır; donmuş dosya ikizlerini her sync sonunda `consolidateActiveContentKeyDuplicates()`
   (`contentkey-consolidator.ts`) güvenli birleştirir — bildirim üretmez, belirsiz "gerçek çıkarılma"ya dokunmaz, ilk kurulumda atlanır.
   **Sadece o turda ParsedMatch yazıldıysa çalışır** (`didWriteParsedMatchesThisRun`, `db-writer.ts`) ve önce yalnız `id+contentKey`
-  okur, tam satırı sadece ikizli gruplar için çeker (`findMultiRowIds`). Tur ~her dakika — her turda tam tablo okumak Supabase egress
-  kotasını aştı (2026-11-13, ~0.6 MB × ~700 tur/gün). Her tur çalışan yeni bir adım **tam tablo okumaz**; ParsedMatch'e yeni yazma yolu
+  okur, tam satırı sadece ikizli gruplar için çeker (`findMultiRowIds`). Tur ~3 dakikada bir (saatte ~20, günde ~480; 2026-12-11 sayıldı) — her turda tam tablo okumak Supabase egress
+  kotasını aştı (2026-11-13, ~0.6 MB/tur). Her tur çalışan yeni bir adım **tam tablo okumaz**; ParsedMatch'e yeni yazma yolu
   eklenirse bayrağı da set eder.
+- **İptal tespiti satır okuması (2026-12-11, SUPA-EGRESS):** `detectAndMarkCancelledMatches` aktif satırları önce sadece
+  parmak iziyle okur (`lib/active-row-reuse.ts` → `FINGERPRINT_SQL` ↔ `matchDataRowFingerprint`, kodlama birebir ikiz —
+  biri değişirse diğeri); bu turda yazılan ve izi bellekteki satırla aynı olanın verisi bellekten, diğerleri DB'den tam okunur.
+  `MATCH_DATA_SELECT`'e alan eklenirse iki ize de eklenir. Satır nesnesi tek yerde: `toParsedMatchRow`.
+- **Atama yazımı:** `assignmentsNeedingWrite` (user-matcher) rolü + hücre adı DB'dekiyle aynı atamayı yeniden upsert ETMEZ
+  (`UserMatchAssignment.updatedAt`'i okuyan yok — web/mobil/bot 2026-12-11 tarandı). Aynı kişi+maç turda 2+ kez geçerse hepsi yazılır.
 
 ## 7. Bildirimler
 

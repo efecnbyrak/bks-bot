@@ -9,7 +9,7 @@ import { logger } from "../logger";
 export const SYNC_LOG_KEEP_DAYS = 14;
 export const OUTBOX_KEEP_DAYS = 30;
 
-// Tur dakikada bir çalışıyor; temizlik günde bir kez (UTC 01:00–01:02 arası turlarda) yapılır.
+// Tur ~3 dakikada bir çalışıyor (cron-job.org tetiği, saatte ~20 tur); temizlik günde bir kez (UTC 01:00–01:02 arası turlarda) yapılır.
 export function isRetentionWindow(now: Date = new Date()): boolean {
     return now.getUTCHours() === 1 && now.getUTCMinutes() < 3;
 }
